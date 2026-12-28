@@ -1,0 +1,56 @@
+﻿[board]
+name = "beryl"
+soc = "MT6991"
+description = "Legion Y900 11 鈥?single-core XNU early boot"
+kit = "Beryl"
+
+[firmware]
+config = "beryl"
+dsc = "Platforms/Lenovo/berylPkg/beryl.dsc"
+fd = "Build/berylPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+unixnu_commit = "83dadfe498e6b2259b9d03b0e979756b50e45808"
+uefi_commit = "b793e958c5ec887d555372b8b7dd60eb281d0915"
+submodules = ["Common/Mu", "Common/Mu_OEM_Sample", "Mu_Basecore", "Silicium-ACPI"]
+patches = ["Resources/MuPatches/Gic-Spurious.patch"]
+packages = [
+  "{uefi}/Platforms/Lenovo", "{uefi}/Common/Mu", "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/MediaTek", "{uefi}/Silicon/Silicium", "{uefi}/Silicium-ACPI",
+  "{uefi}/Silicium-ACPI/Platforms/Xiaomi", "{uefi}/Silicium-ACPI/Silicon/MediaTek",
+  "{tree}/package", "{tree}/drivers/DarwinBoot", "{edk2}",
+]
+
+[firmware.defines]
+DEVICE_MODEL = "beryl"
+
+[bootimg.image]
+header_version = 4
+# Use scripts/build-firmware.sh for the reviewed legacy-LZ4/custom shim path.
+# The generic UniXNU bootimg command currently assumes gzip and BootShim.S.
+
+[kernel]
+defconfig = "beryl_defconfig"
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "build-libpthread-kernel.py",
+  "build-mockfs-fixture.py",
+  "build-beryl-xnu-platform.py",
+]
+
+[payload]
+volume = "BERYL-XNU"
+size_mib = 24
+loader = "firmware"
+title = "Beryl single-core XNU early boot"
+# 12 GiB physical DRAM (user-confirmed 12+4 GB; the 4 GB is HyperOS memory
+# extension, not DRAM). Still must equal the live FDT /memory reg.
+dram_size = "0x200000000"
+timeout = 10
+# Qualified with the source-only kernel's typed-allocation metadata. The
+# upstream default exceeds kalloc's 32-zone per-size scratch array here.
+kernel_args = ["-v", "beryl-earlyboot=1", "kt_fixed_zones=120"]
+
+[payload.adt]
+tool = "scripts/make-beryl-adt.py"
+cpu_regs = "0"
+psci_method = "smc"
