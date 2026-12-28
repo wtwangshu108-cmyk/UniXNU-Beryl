@@ -1,4 +1,4 @@
-﻿[board]
+[board]
 name = "beryl"
 soc = "MT6991"
 description = "Legion Y900 11 鈥?single-core XNU early boot"
