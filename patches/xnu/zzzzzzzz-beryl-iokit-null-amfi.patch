@@ -1,0 +1,42 @@
+diff --git a/iokit/Kernel/IOUserClient.cpp b/iokit/Kernel/IOUserClient.cpp
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -1552,7 +1552,7 @@
+ 	}
+ 
+ 	/* Validate input arguments */
+-	if (task == kernel_task || entitlement == NULL) {
++	if (task == kernel_task || entitlement == NULL || amfi == NULL) {
+ 		return NULL;
+ 	}
+ 	proc_t proc = (proc_t)get_bsdtask_info(task);
+diff --git a/iokit/bsddev/IOKitBSDInit.cpp b/iokit/bsddev/IOKitBSDInit.cpp
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -1507,7 +1507,7 @@
+ 	}
+ 
+ 	/* Validate input arguments */
+-	if (task == kernel_task || entitlement == NULL || value == NULL) {
++	if (task == kernel_task || entitlement == NULL || value == NULL || amfi == NULL) {
+ 		return false;
+ 	}
+ 	proc_t proc = (proc_t)get_bsdtask_info(task);
+@@ -1538,7 +1538,7 @@
+ 	}
+ 
+ 	/* Validate input arguments */
+-	if (task == kernel_task || entitlement == NULL) {
++	if (task == kernel_task || entitlement == NULL || amfi == NULL) {
+ 		return false;
+ 	}
+ 	proc_t proc = (proc_t)get_bsdtask_info(task);
+@@ -1571,7 +1571,7 @@
+ 	}
+ 
+ 	/* Validate input arguments */
+-	if (task == kernel_task || entitlement == NULL) {
++	if (task == kernel_task || entitlement == NULL || amfi == NULL) {
+ 		return NULL;
+ 	}
+ 	proc_t proc = (proc_t)get_bsdtask_info(task);
