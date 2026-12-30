@@ -129,11 +129,11 @@ struct BerylFbConsole {
   static constexpr uint32_t kGreen = 0xFF3FB950U;
   static constexpr uint32_t kWhite = 0xFFE6EDF3U;
   static constexpr uint32_t kRed = 0xFFF85149U;
-  static constexpr uint32_t kScaleX = 3;
-  static constexpr uint32_t kScaleY = 4;
+  static constexpr uint32_t kScaleX = 2;
+  static constexpr uint32_t kScaleY = 3;
   static constexpr uint32_t kCharW = 8 * kScaleX;
   static constexpr uint32_t kCharH = 8 * kScaleY;
-  static constexpr uint32_t kMarginX = 24;
+  static constexpr uint32_t kMarginX = 32;
   static constexpr uint32_t kBodyTop = 160;
 
   IOMemoryMap *map = nullptr;

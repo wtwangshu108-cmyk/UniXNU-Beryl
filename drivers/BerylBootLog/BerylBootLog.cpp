@@ -299,6 +299,124 @@ static __attribute__((noinline)) void recoverToFastboot(IOMemoryMap *console, co
 
 static BerylFbConsole gFbConsole;
 
+static inline int32_t berylPsciSmc(uint32_t fn, uint64_t a1)
+{
+  register uint64_t x0 __asm__("x0") = fn;
+  register uint64_t x1 __asm__("x1") = a1;
+  register uint64_t x2 __asm__("x2") = 0;
+  register uint64_t x3 __asm__("x3") = 0;
+  __asm__ volatile ("smc #0" : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3)
+                    : : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
+                        "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
+  return static_cast<int32_t> (x0);
+}
+
+static void recordArm64eAndPsciProbe(IOMemoryMap *console)
+{
+  uint64_t curEl = 0, isar1 = 0, isar2 = 0, mmfr0 = 0;
+  __asm__ volatile ("mrs %0, CurrentEL" : "=r" (curEl));
+  __asm__ volatile ("mrs %0, s3_0_c0_c6_1" : "=r" (isar1)); // ID_AA64ISAR1_EL1
+  __asm__ volatile ("mrs %0, s3_0_c0_c6_2" : "=r" (isar2)); // ID_AA64ISAR2_EL1
+  __asm__ volatile ("mrs %0, ID_AA64MMFR0_EL1" : "=r" (mmfr0));
+  const uint32_t apa = static_cast<uint32_t> ((isar1 >> 4) & 0xf);
+  const uint32_t api = static_cast<uint32_t> ((isar1 >> 8) & 0xf);
+  const uint32_t gpa = static_cast<uint32_t> ((isar1 >> 24) & 0xf);
+  const uint32_t gpi = static_cast<uint32_t> ((isar1 >> 28) & 0xf);
+  const uint32_t apa3 = static_cast<uint32_t> ((isar2 >> 12) & 0xf);
+  const uint32_t gpa3 = static_cast<uint32_t> ((isar2 >> 8) & 0xf);
+  const bool hasAddrPac = (apa != 0 || api != 0 || apa3 != 0);
+  const bool hasGenPac = (gpa != 0 || gpi != 0 || gpa3 != 0);
+  const int32_t psciVer = berylPsciSmc (0x84000000U, 0);
+  const int32_t cpuOnFeat = berylPsciSmc (0x8400000AU, 0xC4000003U);
+  const int32_t cpuSuspFeat = berylPsciSmc (0x8400000AU, 0xC4000001U);
+
+  // Flush the pre-PAC line before touching any PAC key register or instruction,
+  // so a hypothetical EL2 trap still leaves exact feature IDs in ramoops.
+  char pre[256] = "BERYL-ARM64E: el=";
+  char *at = pre + sizeof ("BERYL-ARM64E: el=") - 1;
+  char *end = pre + sizeof (pre) - 2;
+  at = appendUnsigned (at, end, (curEl >> 2) & 3, 10);
+  at = appendText (at, end, " isar1=0x");
+  at = appendUnsigned (at, end, isar1, 16);
+  at = appendText (at, end, " isar2=0x");
+  at = appendUnsigned (at, end, isar2, 16);
+  at = appendText (at, end, " mmfr0=0x");
+  at = appendUnsigned (at, end, mmfr0, 16);
+  at = appendText (at, end, " addr_pac=");
+  at = appendUnsigned (at, end, hasAddrPac ? 1 : 0, 10);
+  at = appendText (at, end, " gen_pac=");
+  at = appendUnsigned (at, end, hasGenPac ? 1 : 0, 10);
+  at = appendText (at, end, " psci=0x");
+  at = appendUnsigned (at, end, static_cast<uint32_t> (psciVer), 16);
+  at = appendText (at, end, " cpu_on_feat=");
+  at = appendUnsigned (at, end, static_cast<uint64_t> (static_cast<int64_t> (cpuOnFeat)) & 0xffffffffULL, 16);
+  at = appendText (at, end, " cpu_susp_feat=");
+  at = appendUnsigned (at, end, static_cast<uint64_t> (static_cast<int64_t> (cpuSuspFeat)) & 0xffffffffULL, 16);
+  *at++ = '\n';
+  const size_t preLen = static_cast<size_t> (at - pre);
+  *at = '\0';
+  appendRamoops (console, pre, preLen);
+  gFbConsole.writeLine (pre, (hasAddrPac && hasGenPac) ? BerylFbConsole::kCyan : BerylFbConsole::kRed);
+
+  if (!hasAddrPac || !hasGenPac || ((curEl >> 2) & 3) != 1) { return; }
+
+  // Test all 5 PAC key pairs writable at EL1 (save/write/read/restore) with IRQs masked.
+  uint64_t daif = 0;
+  __asm__ volatile ("mrs %0, daif\n\tmsr daifset, #3" : "=r" (daif) :: "memory");
+  const uint64_t pat = 0x13579BDF2468ACE0ULL;
+  bool keysOk = true;
+#define BERYL_KEY_PROBE(lo, hi, idx) do { \
+    uint64_t o0, o1, r0, r1; \
+    __asm__ volatile ("mrs %0, " lo : "=r" (o0)); \
+    __asm__ volatile ("mrs %0, " hi : "=r" (o1)); \
+    __asm__ volatile ("msr " lo ", %0\n\tmsr " hi ", %1\n\tisb" :: "r" (pat ^ (idx)), "r" (pat ^ ((idx)+1)) : "memory"); \
+    __asm__ volatile ("mrs %0, " lo : "=r" (r0)); \
+    __asm__ volatile ("mrs %0, " hi : "=r" (r1)); \
+    __asm__ volatile ("msr " lo ", %0\n\tmsr " hi ", %1\n\tisb" :: "r" (o0), "r" (o1) : "memory"); \
+    if (r0 != (pat ^ (idx)) || r1 != (pat ^ ((idx)+1))) { keysOk = false; } \
+  } while (0)
+  BERYL_KEY_PROBE ("s3_0_c2_c1_0", "s3_0_c2_c1_1", 0);
+  BERYL_KEY_PROBE ("s3_0_c2_c1_2", "s3_0_c2_c1_3", 2);
+  BERYL_KEY_PROBE ("s3_0_c2_c2_0", "s3_0_c2_c2_1", 4);
+  BERYL_KEY_PROBE ("s3_0_c2_c2_2", "s3_0_c2_c2_3", 6);
+  BERYL_KEY_PROBE ("s3_0_c2_c3_0", "s3_0_c2_c3_1", 8);
+#undef BERYL_KEY_PROBE
+
+  // Test PACIA modifies and AUTIA restores a pointer using temporary APIA keys.
+  uint64_t savedLo = 0, savedHi = 0;
+  __asm__ volatile ("mrs %0, s3_0_c2_c1_0\n\tmrs %1, s3_0_c2_c1_1" : "=r" (savedLo), "=r" (savedHi));
+  __asm__ volatile ("msr s3_0_c2_c1_0, %0\n\tmsr s3_0_c2_c1_1, %1\n\tisb"
+                    :: "r" (0x0123456789ABCDEFULL), "r" (0xFEDCBA9876543210ULL) : "memory");
+  register uint64_t ptr __asm__("x0") = 0xFFFFFFF007004000ULL;
+  register uint64_t ctx __asm__("x1") = 0x12345678ULL;
+  uint64_t signedPtr = 0, authPtr = 0;
+  __asm__ volatile (".inst 0xdac10020" : "+r" (ptr) : "r" (ctx)); // pacia x0, x1
+  signedPtr = ptr;
+  __asm__ volatile (".inst 0xdac11020" : "+r" (ptr) : "r" (ctx)); // autia x0, x1
+  authPtr = ptr;
+  __asm__ volatile ("msr s3_0_c2_c1_0, %0\n\tmsr s3_0_c2_c1_1, %1\n\tisb"
+                    :: "r" (savedLo), "r" (savedHi) : "memory");
+  __asm__ volatile ("msr daif, %0" :: "r" (daif) : "memory");
+
+  const bool paciaOk = (signedPtr != 0xFFFFFFF007004000ULL) && (authPtr == 0xFFFFFFF007004000ULL);
+  char res[224] = "BERYL-ARM64E: keys_rw=";
+  at = res + sizeof ("BERYL-ARM64E: keys_rw=") - 1;
+  end = res + sizeof (res) - 2;
+  at = appendUnsigned (at, end, keysOk ? 1 : 0, 10);
+  at = appendText (at, end, " pacia_ok=");
+  at = appendUnsigned (at, end, paciaOk ? 1 : 0, 10);
+  at = appendText (at, end, " signed=0x");
+  at = appendUnsigned (at, end, signedPtr, 16);
+  at = appendText (at, end, " auth=0x");
+  at = appendUnsigned (at, end, authPtr, 16);
+  at = appendText (at, end, (keysOk && paciaOk) ? " arm64e=READY" : " arm64e=FAIL");
+  *at++ = '\n';
+  const size_t resLen = static_cast<size_t> (at - res);
+  *at = '\0';
+  appendRamoops (console, res, resLen);
+  gFbConsole.writeLine (res, (keysOk && paciaOk) ? BerylFbConsole::kGreen : BerylFbConsole::kRed);
+}
+
 #include "BerylPid1Service.h"
 
 class BerylBootLog : public IOService {
@@ -401,6 +519,7 @@ public:
     line[length] = '\0';
     gFbConsole.writeLine (line, passed ? BerylFbConsole::kGreen : BerylFbConsole::kRed);
     IOLog ("%s", line);
+    if (checkpointSaved) { recordArm64eAndPsciProbe (mConsole.get ()); }
     registerService ();
     if (pid1Mode == 1) {
       if (!passed || !checkpointSaved || !pid1Initialize (mConsole.get (), runToken, false)) { return false; }
