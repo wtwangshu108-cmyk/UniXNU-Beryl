@@ -64,7 +64,7 @@ _start:
   add x3, x3, _pid1_mib_length@PAGEOFF
   adrp x4, _pid1_name@PAGE
   add x4, x4, _pid1_name@PAGEOFF
-  mov x5, #14
+  mov x5, #15
   mov x16, #202
   svc #0x80
   b.cs _pid1_failed
