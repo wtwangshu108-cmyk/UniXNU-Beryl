@@ -116,7 +116,7 @@ def main():
     # policy comes from the hardware configuration, never the probe's defaults.
     kernel_args = ' '.join([*board_args, 'serial=3', 'debug=0x14e'])
     common = [sys.executable, probe, "--kernel", args.kernel.resolve(), "--uefi-efi", args.uefi_efi.resolve(),
-              "--timeout", "90", "--armvirt", "--armcpu", "--nvram-proxy"]
+              "--timeout", "120", "--armvirt", "--armcpu", "--nvram-proxy"]
     cases = {
         "platform": "__ZN13ArmDTPlatform9configureEP9IOService",
         "cpu": "__ZN6ArmCpu5startEP9IOService",
@@ -127,11 +127,24 @@ def main():
         destination = output / name
         command = [*common, "--kernel-base-args", kernel_args, "--require-crypto14", "--finish-function",
                    "--break-symbol", symbol, "--output", destination]
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=150)
-        (output / f"{name}.log").parent.mkdir(parents=True, exist_ok=True)
-        (output / f"{name}.log").write_text(result.stdout)
+        # macOS arm64 runners are capacity-constrained; a single probe can
+        # stall past its bounded deadline under load (observed 2026-12-30:
+        # step took 118s vs 51s on the previous green run, same inputs).
+        # Retry once before failing; both attempts are logged.
+        result = None
+        for attempt in (1, 2):
+            try:
+                result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=210)
+            except subprocess.TimeoutExpired as expired:
+                result = subprocess.CompletedProcess(command, 124, (expired.stdout or b'').decode(errors='replace') if isinstance(expired.stdout, bytes) else (expired.stdout or ''))
+            (output / f"{name}.log").parent.mkdir(parents=True, exist_ok=True)
+            (output / f"{name}.attempt{attempt}.log").write_text(result.stdout)
+            (output / f"{name}.log").write_text(result.stdout)
+            if not result.returncode:
+                break
+            print(f"QEMU probe {name} attempt {attempt} failed (exit {result.returncode})", flush=True)
         if result.returncode:
-            raise SystemExit(f"QEMU probe {name} failed; see {output / f'{name}.log'}\n{result.stdout[-5000:]}")
+            raise SystemExit(f"QEMU probe {name} failed after 2 attempts; see {output / f'{name}.log'}\n{result.stdout[-5000:]}")
         report_path = destination / "gdb-stop.json"
         if not report_path.is_file():
             raise SystemExit(f"QEMU probe {name} did not produce {report_path}")
@@ -182,13 +195,22 @@ def main():
     negative_args = ' '.join([arg for arg in board_args if not arg.startswith('kt_fixed_zones=')]
                              + ['serial=3', 'debug=0x14e'])
     destination = output / 'default-budget-refusal'
-    result = subprocess.run([*common, '--kernel-base-args', negative_args, '--break-symbol', '_Assert',
-                             '--read-entry-region', '0:0:40', '--read-entry-region', '2:0:60',
-                             '--output', destination], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, timeout=150)
-    (output / 'default-budget-refusal.log').write_text(result.stdout)
+    result = None
+    for attempt in (1, 2):
+        try:
+            result = subprocess.run([*common, '--kernel-base-args', negative_args, '--break-symbol', '_Assert',
+                                     '--read-entry-region', '0:0:40', '--read-entry-region', '2:0:60',
+                                     '--output', destination], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, timeout=210)
+        except subprocess.TimeoutExpired as expired:
+            result = subprocess.CompletedProcess([], 124, (expired.stdout or b'').decode(errors='replace') if isinstance(expired.stdout, bytes) else (expired.stdout or ''))
+        (output / f'default-budget-refusal.attempt{attempt}.log').write_text(result.stdout)
+        (output / 'default-budget-refusal.log').write_text(result.stdout)
+        if not result.returncode:
+            break
+        print(f'Default kalloc budget control attempt {attempt} failed (exit {result.returncode})', flush=True)
     if result.returncode:
-        raise SystemExit(f'Default kalloc budget control failed:\n{result.stdout[-5000:]}')
+        raise SystemExit(f'Default kalloc budget control failed after 2 attempts:\n{result.stdout[-5000:]}')
     refusal = json.loads((destination / 'gdb-stop.json').read_text())
     validate_budget_refusal(refusal, reports['platform']['kernel_sha256'], negative_args)
 
