@@ -85,8 +85,8 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.0.0
         with:
           path: |
-            UniXNU/out/beryl/tree/.cache
-            UniXNU/out/beryl/tree/build/xnu
+            UniXNU/out/beryl/macos-27.3-26C5035r/beryl_macos/tree/.cache
+            UniXNU/out/beryl/macos-27.3-26C5035r/beryl_macos/tree/build/xnu
           key: beryl-macos27-xnu-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('UniXNU-Beryl/configs/beryl_macos_defconfig', 'UniXNU-Beryl/board.toml', 'UniXNU-Beryl/patches/xnu-12377/**', 'UniXNU-Beryl/drivers/**') }}
 
       - name: Configure and fetch macOS 27.3 source tree
@@ -107,7 +107,7 @@ jobs:
           set -euo pipefail
           cd UniXNU
           SOC_DIR="$GITHUB_WORKSPACE/UniXNU-Beryl/soc/mt6991"
-          ./unixnu build kernel --source-only -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" -j "$JOBS"
+          ./unixnu build kernel -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" -j "$JOBS"
 
       - name: Show build diagnostics on failure
         if: failure()

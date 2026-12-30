@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+DEVICE = Path(os.environ.get("UNIXNU_DEVICE", ROOT)).resolve()
 OBJECTS = ROOT / "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
 OUT = ROOT / "build/beryl-xnu-platform"
 
@@ -38,7 +39,7 @@ if not darwin or not version or any(ch not in "0123456789." for ch in darwin + v
     raise SystemExit("Invalid UNIXNU_XNU_DARWIN/UNIXNU_XNU_VERSION")
 
 OUT.mkdir(parents=True, exist_ok=True)
-source = (ROOT / "drivers/BerylBootLog/BerylBootLog.cpp").resolve()
+source = (DEVICE / "drivers/BerylBootLog/BerylBootLog.cpp").resolve()
 obj = OUT / "BerylBootLog.o"
 archive = OUT / "libBerylBootLog.a"
 
