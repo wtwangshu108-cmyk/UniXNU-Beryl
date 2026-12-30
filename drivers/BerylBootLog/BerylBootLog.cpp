@@ -295,6 +295,10 @@ static __attribute__((noinline)) void recoverToFastboot(IOMemoryMap *console, co
   }
 }
 
+#include "BerylFbConsole.h"
+
+static BerylFbConsole gFbConsole;
+
 #include "BerylPid1Service.h"
 
 class BerylBootLog : public IOService {
@@ -353,6 +357,9 @@ public:
       beryl_bootstrap_log("BERYL:DL console mapped; early sink ending\n");
       beryl_bootstrap_log_end();
     }
+    if (gFbConsole.initializeFromDT (BERYL_XNU_DARWIN, BERYL_XNU_BUILD)) {
+      gFbConsole.writeLine ("Ramoops console mapped; waiting for platform/GIC/timer checkpoints...", BerylFbConsole::kCyan);
+    }
     for (unsigned attempt = 0; attempt < 200 &&
          (!armdt_platform_configured || !armcpu_registered || !armcpu_gic_ready || !armcpu_timer_interrupts); attempt++) {
       IODelay (10000);
@@ -391,6 +398,8 @@ public:
     if (at < end) { *at++ = '\n'; }
     const size_t length = static_cast<size_t> (at - line);
     const bool checkpointSaved = appendRamoops (mConsole.get (), line, length);
+    line[length] = '\0';
+    gFbConsole.writeLine (line, passed ? BerylFbConsole::kGreen : BerylFbConsole::kRed);
     IOLog ("%s", line);
     registerService ();
     if (pid1Mode == 1) {

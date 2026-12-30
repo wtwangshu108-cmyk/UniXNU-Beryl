@@ -39,12 +39,17 @@ static bool pid1Record(const char *stage, uint32_t sequence, uint64_t elapsedNs)
   at = appendText (at, end, " root=mockfs readonly=1 pagesize=4096 backend=");
   at = appendText (at, end, beryl_pid1_report.offline ? "qemu" : "ramoops");
   *at++ = '\n';
+  const size_t length = static_cast<size_t> (at - line);
+  *at = '\0';
   if (beryl_pid1_report.offline) {
-    *at = '\0';
     IOLog ("%s", line);
     return true;
   }
-  return appendRamoops (gPid1Console, line, static_cast<size_t> (at - line));
+  const uint32_t color = stage[0] == 'P' ? BerylFbConsole::kGreen :
+      (stage[0] == 'e' ? BerylFbConsole::kCyan : BerylFbConsole::kWhite);
+  gFbConsole.writeLine (line, color);
+  gFbConsole.setProgress (sequence, 30);
+  return appendRamoops (gPid1Console, line, length);
 }
 
 static bool pid1ReadonlyRoot()
@@ -79,6 +84,11 @@ static void pid1EndReset()
   if (resetType != 0x80000201U) { return; }
   // The callback queries PSCI_FEATURES first and can refuse without RESET2.
   if (!pid1Record ("end-reset-request", 30, beryl_pid1_report.elapsedNs)) { return; }
+  // Let the live PASS screen remain readable for 5 seconds before resetting to Android.
+  if (gFbConsole.plane0 != 0) {
+    gFbConsole.writeLine ("Complete (31/31 heartbeats). Returning to Android 17 via PSCI_RESET2 in 5s...", BerylFbConsole::kGreen);
+    IODelay (5000000);
+  }
   RecoveryContext context = {0, gPid1Console, gPid1Token, UINT32_MAX, UINT32_MAX, resetType};
   recoveryFence (&context);
   recoverySystemReset (&context);
@@ -114,7 +124,10 @@ static int pid1Sysctl SYSCTL_HANDLER_ARGS
     *at++ = '\n';
     *at = '\0';
     if (beryl_pid1_report.offline) { IOLog ("%s", refused); }
-    else { appendRamoops (gPid1Console, refused, static_cast<size_t> (at - refused)); }
+    else {
+      gFbConsole.writeLine (refused, BerylFbConsole::kRed);
+      appendRamoops (gPid1Console, refused, static_cast<size_t> (at - refused));
+    }
     IOLockUnlock (gPid1Lock);
     return EINVAL;
   }

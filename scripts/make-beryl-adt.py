@@ -127,6 +127,8 @@ def main():
     parser.add_argument("--psci-method", choices=("smc", "hvc"), default="smc")
     parser.add_argument("--ramdisk", action="store_true", help="zero RAMDisk slot for DarwinBoot to fill")
     parser.add_argument("--trust-cache", action="store_true", help="zero TrustCache slot for the explicit own test input")
+    parser.add_argument("--fb-planes", default=None,
+                        help="optional dual-pipe BGRX framebuffer plane0,plane1,width,height,pitch for BerylFbConsole")
     args = parser.parse_args()
     if args.fdt is None:
         parser.error("a private live Beryl FDT is required (--fdt or BERYL_RUNTIME_FDT)")
@@ -198,6 +200,18 @@ def main():
         # No control-block or DDR reserve registers are written by this port.
         ("recovery-aee-reset-type", struct.pack("<I", 0x80000201)),
     ])
+    if args.fb_planes is not None:
+        fb_vals = [int(item.strip(), 0) for item in args.fb_planes.split(",")]
+        if len(fb_vals) != 5 or fb_vals[2:] != [3840, 2560, 15360] or fb_vals[0] == 0 or fb_vals[1] < fb_vals[0]:
+            raise SystemExit("ERROR: --fb-planes must be plane0,plane1,3840,2560,15360")
+        boot_log = apple_node("beryl-boot-log", [
+            ("compatible", b"localhosts,beryl-boot-log\0"),
+            ("recovery-rgu", struct.pack("<2Q", *tree.reg("/watchdog@1c010000")[0])),
+            ("recovery-reboot-mode", struct.pack("<3I", 0x24, 0x0F, 3)),
+            ("manual-recovery-gpio", struct.pack("<2Q", 0x1002D000, 0x1000)),
+            ("recovery-aee-reset-type", struct.pack("<I", 0x80000201)),
+            ("beryl-fb", struct.pack("<QQIIII", *fb_vals, 0)),
+        ])
     dram_base = memory[0][0]
     chosen = apple_node("chosen", [
         ("random-seed", secrets.token_bytes(64)),
