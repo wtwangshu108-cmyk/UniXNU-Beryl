@@ -20,8 +20,8 @@ extern volatile uint32_t armdt_platform_configured;
 extern volatile uint32_t armcpu_registered;
 extern volatile uint32_t armcpu_gic_ready;
 extern volatile uint64_t armcpu_timer_interrupts;
-void beryl_bootstrap_log(const char *message);
-void beryl_bootstrap_log_end(void);
+static inline void beryl_bootstrap_log(const char *) {}
+static inline void beryl_bootstrap_log_end(void) {}
 }
 
 static constexpr uintptr_t kConsolePhysical = 0xAEC0F000;
@@ -360,7 +360,24 @@ static void recordArm64eAndPsciProbe(IOMemoryMap *console)
 
   if (!hasAddrPac || !hasGenPac || ((curEl >> 2) & 3) != 1) { return; }
 
-  // Test all 5 PAC key pairs writable at EL1 (save/write/read/restore) with IRQs masked.
+  // Test all 5 PAC key pairs + PACIA/AUTIA only when SCTLR_EL1.EnIA is off (arm64 probe).
+  // When running an arm64e kernel, PAC is already live — do not disturb active keys!
+  uint64_t savedSctlr = 0;
+  __asm__ volatile ("mrs %0, sctlr_el1" : "=r" (savedSctlr));
+  const bool eniaActive = (savedSctlr & (1ULL << 31)) != 0;
+  if (eniaActive) {
+    char live[160] = "BERYL-ARM64E: enia_already_active=1 sctlr=0x";
+    at = live + sizeof ("BERYL-ARM64E: enia_already_active=1 sctlr=0x") - 1;
+    end = live + sizeof (live) - 2;
+    at = appendUnsigned (at, end, savedSctlr, 16);
+    at = appendText (at, end, " arm64e=ACTIVE\n");
+    const size_t lLen = static_cast<size_t> (at - live);
+    *at = '\0';
+    appendRamoops (console, live, lLen);
+    gFbConsole.writeLine (live, BerylFbConsole::kGreen);
+    return;
+  }
+
   uint64_t daif = 0;
   __asm__ volatile ("mrs %0, daif\n\tmsr daifset, #3" : "=r" (daif) :: "memory");
   const uint64_t pat = 0x13579BDF2468ACE0ULL;
@@ -382,11 +399,11 @@ static void recordArm64eAndPsciProbe(IOMemoryMap *console)
   BERYL_KEY_PROBE ("s3_0_c2_c3_0", "s3_0_c2_c3_1", 8);
 #undef BERYL_KEY_PROBE
 
-  // Test PACIA modifies and AUTIA restores a pointer using temporary APIA keys.
   uint64_t savedLo = 0, savedHi = 0;
   __asm__ volatile ("mrs %0, s3_0_c2_c1_0\n\tmrs %1, s3_0_c2_c1_1" : "=r" (savedLo), "=r" (savedHi));
-  __asm__ volatile ("msr s3_0_c2_c1_0, %0\n\tmsr s3_0_c2_c1_1, %1\n\tisb"
-                    :: "r" (0x0123456789ABCDEFULL), "r" (0xFEDCBA9876543210ULL) : "memory");
+  __asm__ volatile ("msr s3_0_c2_c1_0, %0\n\tmsr s3_0_c2_c1_1, %1\n\tmsr sctlr_el1, %2\n\tisb"
+                    :: "r" (0x0123456789ABCDEFULL), "r" (0xFEDCBA9876543210ULL),
+                       "r" (savedSctlr | (1ULL << 31)) : "memory");
   register uint64_t ptr __asm__("x0") = 0xFFFFFFF007004000ULL;
   register uint64_t ctx __asm__("x1") = 0x12345678ULL;
   uint64_t signedPtr = 0, authPtr = 0;
@@ -394,8 +411,8 @@ static void recordArm64eAndPsciProbe(IOMemoryMap *console)
   signedPtr = ptr;
   __asm__ volatile (".inst 0xdac11020" : "+r" (ptr) : "r" (ctx)); // autia x0, x1
   authPtr = ptr;
-  __asm__ volatile ("msr s3_0_c2_c1_0, %0\n\tmsr s3_0_c2_c1_1, %1\n\tisb"
-                    :: "r" (savedLo), "r" (savedHi) : "memory");
+  __asm__ volatile ("msr sctlr_el1, %0\n\tmsr s3_0_c2_c1_0, %1\n\tmsr s3_0_c2_c1_1, %2\n\tisb"
+                    :: "r" (savedSctlr), "r" (savedLo), "r" (savedHi) : "memory");
   __asm__ volatile ("msr daif, %0" :: "r" (daif) : "memory");
 
   const bool paciaOk = (signedPtr != 0xFFFFFFF007004000ULL) && (authPtr == 0xFFFFFFF007004000ULL);
@@ -533,7 +550,10 @@ public:
       // No alternate reset, manual-watchdog helper or later userspace on this path.
       for (;;) { __asm__ volatile ("wfe"); }
     }
-    if (passed && checkpointSaved && autoFastboot == 1) { recoverToFastboot (mConsole.get (), runToken); }
+    if (passed && checkpointSaved && autoFastboot == 1) {
+      if (gFbConsole.plane0 != 0) { IODelay (5000000); }
+      recoverToFastboot (mConsole.get (), runToken);
+    }
     if (passed && checkpointSaved && autoFastboot == 0) { waitForManualRecovery (mConsole.get (), runToken); }
     return true;
   }

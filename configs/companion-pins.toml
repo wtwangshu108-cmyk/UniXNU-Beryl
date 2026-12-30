@@ -1,0 +1,4 @@
+# Pinned companion commits for UniXNU-Beryl macOS 27.3 (arm64e) bring-up.
+[companion.unixnu]
+repository = "UniXNU/UniXNU"
+commit = "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197"

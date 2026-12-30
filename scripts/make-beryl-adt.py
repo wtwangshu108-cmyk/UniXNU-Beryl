@@ -141,8 +141,9 @@ def main():
         if memory != [(0x80000000, args.dram_size)]:
             raise ValueError(f"DRAM differs from configured size: {memory}")
         cpu_regs = [int(value.strip(), 0) for value in args.cpu_regs.split(",") if value.strip()]
-        if cpu_regs != [0]:
-            raise ValueError("Beryl early-boot profile must expose only the boot CPU MPIDR 0")
+        allowed_regs = [0, 0x100, 0x200, 0x300, 0x400, 0x500, 0x600, 0x700]
+        if not cpu_regs or cpu_regs[0] != 0 or any(r not in allowed_regs for r in cpu_regs) or len(set(cpu_regs)) != len(cpu_regs):
+            raise ValueError(f"unsupported MT6991 cpu-regs list: {cpu_regs}")
         cpus = tree.nodes.get("/cpus", {})
         cpu0 = tree.nodes.get("/cpus/cpu@0", {})
         if (int.from_bytes(cpus.get("#address-cells", b""), "big") != 1 or
@@ -180,11 +181,16 @@ def main():
     except (OSError, ValueError, KeyError, struct.error) as error:
         raise SystemExit(f"Beryl FDT validation failed: {error}") from None
 
-    cpu = apple_node("cpu0", [
-        ("state", b"running\0"), ("reg", struct.pack("<I", 0)),
-        ("device_type", b"cpu\0"), ("compatible", b"arm,armv8\0"),
-        ("timebase-frequency", struct.pack("<I", timer_hz[0])),
-    ])
+    cpu_nodes = [
+        apple_node(f"cpu{idx}", [
+            ("state", b"running\0" if idx == 0 else b"wait\0"),
+            ("reg", struct.pack("<I", reg)),
+            ("device_type", b"cpu\0"),
+            ("compatible", b"arm,armv8\0"),
+            ("timebase-frequency", struct.pack("<I", timer_hz[0])),
+        ])
+        for idx, reg in enumerate(cpu_regs)
+    ]
     intc = apple_node("intc", [
         ("compatible", b"arm,gic-v3\0"),
         ("reg", struct.pack("<4Q", 0x400000, 0x40000, 0x440000, 0x200000)),
@@ -228,7 +234,7 @@ def main():
         ("compatible", b"lenovo,beryl\0"),
     ], [
         chosen,
-        apple_node("cpus", children=[cpu]),
+        apple_node("cpus", children=cpu_nodes),
         apple_node("arm-io", [
             ("device_type", b"arm-io\0"),
             ("#address-cells", struct.pack("<I", 2)),

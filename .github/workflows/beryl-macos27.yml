@@ -1,0 +1,141 @@
+name: Beryl macOS 27.3 (XNU 12377 arm64e)
+
+on:
+  push:
+    branches: [macos-27]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beryl-macos27-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      UNIXNU_OUT: ${{ github.workspace }}/UniXNU/out
+      JOBS: '4'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Checkout UniXNU-Beryl (macos-27 branch)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: UniXNU-Beryl
+          persist-credentials: false
+
+      - name: Resolve pinned UniXNU commit
+        id: pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$GITHUB_WORKSPACE/UniXNU-Beryl/configs/companion-pins.toml" >> "$GITHUB_OUTPUT" <<'PY'
+          import sys, tomllib
+          data = tomllib.loads(open(sys.argv[1], "rb").read().decode())
+          print("unixnu_commit=" + data["companion"]["unixnu"]["commit"])
+          print("unixnu_repo=" + data["companion"]["unixnu"]["repository"])
+          PY
+
+      - name: Checkout UniXNU/UniXNU (pinned macOS 27.3 commit)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ steps.pins.outputs.unixnu_repo }}
+          ref: ${{ steps.pins.outputs.unixnu_commit }}
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Select Xcode 26.6
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s /Applications/Xcode_26.6.app
+          xcodebuild -version
+
+      - name: Install build and QEMU tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install cmake ninja unifdef llvm lld qemu
+          printf '%s\n' "$(brew --prefix llvm)/bin" "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+
+      - name: Restore feeds cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.0.0
+        with:
+          path: UniXNU/out/feeds
+          key: beryl-macos27-feeds-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.unixnu_commit }}
+
+      - name: Restore XNU 12377 source build cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.0.0
+        with:
+          path: |
+            UniXNU/out/beryl/tree/.cache
+            UniXNU/out/beryl/tree/build/xnu
+          key: beryl-macos27-xnu-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('UniXNU-Beryl/configs/beryl_macos_defconfig', 'UniXNU-Beryl/board.toml', 'UniXNU-Beryl/patches/xnu-12377/**', 'UniXNU-Beryl/drivers/**') }}
+
+      - name: Configure and fetch macOS 27.3 source tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          ./unixnu defconfig -D "$GITHUB_WORKSPACE/UniXNU-Beryl" beryl_macos_defconfig
+          ./unixnu fetch -D "$GITHUB_WORKSPACE/UniXNU-Beryl"
+          ./unixnu status -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --json
+
+      - name: Build XNU 12377.121.6 (arm64e, 16K pages, source-only)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          ./unixnu build kernel --source-only -D "$GITHUB_WORKSPACE/UniXNU-Beryl" -j "$JOBS"
+
+      - name: Show build diagnostics on failure
+        if: failure()
+        shell: bash
+        run: |
+          set -u
+          find "$UNIXNU_OUT" -name '*.log' -o -name 'build-report.json' | sort | while read -r log; do
+            printf '\n===== %s (tail 100) =====\n' "$log"
+            tail -n 100 "$log" || true
+          done
+
+      - name: Stage kernel.macho artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/beryl-macos27-out"
+          mkdir -p "$OUT"
+          KERNEL=$(find "$UNIXNU_OUT" -path '*/build/xnu/*' -name 'mach.development.bcm2837.unstripped.noctf' -print -quit)
+          test -f "$KERNEL"
+          cp "$KERNEL" "$OUT/kernel.macho"
+          python3 - "$OUT/kernel.macho" "$OUT/manifest.json" <<'PY'
+          import hashlib, json, struct, sys
+          from pathlib import Path
+          data = Path(sys.argv[1]).read_bytes()
+          magic, cputype, cpusubtype = struct.unpack_from("<III", data, 0)
+          meta = {
+              "target": "macos-27.3-26C5035r",
+              "bytes": len(data),
+              "sha256": hashlib.sha256(data).hexdigest(),
+              "magic": hex(magic),
+              "cputype": hex(cputype),
+              "cpusubtype": hex(cpusubtype),
+          }
+          Path(sys.argv[2]).write_text(json.dumps(meta, indent=2) + "\n")
+          print(json.dumps(meta, indent=2))
+          PY
+
+      - name: Upload beryl-macos27-kernel artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beryl-macos27-kernel
+          path: |
+            ${{ runner.temp }}/beryl-macos27-out/kernel.macho
+            ${{ runner.temp }}/beryl-macos27-out/manifest.json
+          if-no-files-found: error
+          retention-days: 3

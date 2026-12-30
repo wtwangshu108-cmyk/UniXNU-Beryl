@@ -1,15 +1,21 @@
+schema_version = 2
+
 [board]
 name = "beryl"
 soc = "MT6991"
-description = "Legion Y900 11 — single-core XNU early boot"
+description = "Lenovo Legion Y900 11 (TB711FU) — native macOS 27.3 (arm64e) bring-up"
 kit = "Beryl"
+os_profile = "macos-27.3-26C5035r"
+
+[arch]
+page_size = 16384
 
 [firmware]
 config = "beryl"
 dsc = "Platforms/Lenovo/berylPkg/beryl.dsc"
 fd = "Build/berylPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
-unixnu_commit = "83dadfe498e6b2259b9d03b0e979756b50e45808"
-uefi_commit = "0d0061c461d9fb4b7573d251172e60dfa852f982"
+unixnu_commit = "114d5fa7cfd0a8108a5c40e95dea0fd6c6aa1197"
+uefi_commit = "334d87a8c6731a62165279d0710d1b9c6d63529a"
 submodules = ["Common/Mu", "Common/Mu_OEM_Sample", "Mu_Basecore", "Silicium-ACPI"]
 patches = ["Resources/MuPatches/Gic-Spurious.patch"]
 packages = [
@@ -24,33 +30,44 @@ DEVICE_MODEL = "beryl"
 
 [bootimg.image]
 header_version = 4
-# Use scripts/build-firmware.sh for the reviewed legacy-LZ4/custom shim path.
-# The generic UniXNU bootimg command currently assumes gzip and BootShim.S.
 
 [kernel]
-defconfig = "beryl_defconfig"
+defconfig = "beryl_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "os:configs/macos.config"]
+patch_series = ["arch:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu-12377/series"]
 archives = [
   "build-corecrypto-14.py",
   "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
   "build-libpthread-kernel.py",
-  "build-mockfs-fixture.py",
-  "build-beryl-xnu-platform.py",
+  "build-beryl-macos-platform.py",
+]
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "DarwinBoot",
 ]
 
 [payload]
-volume = "BERYL-XNU"
+volume = "BERYL-MACOS"
 size_mib = 24
 loader = "firmware"
-title = "Beryl single-core XNU early boot"
-# 8 GiB physical DRAM (verified on TB711FU ZUXOS 2.5.11.157 live.fdt:
-# /memory reg = 0x80000000 size 0x200000000, androidboot.ddr_size = 8589934592).
+title = "Beryl macOS 27.3 (XNU 12377 arm64e 16K)"
 dram_size = "0x200000000"
-timeout = 10
-# Qualified with the source-only kernel's typed-allocation metadata. The
-# upstream default exceeds kalloc's 32-zone per-size scratch array here.
-kernel_args = ["-v", "beryl-earlyboot=1", "kt_fixed_zones=120"]
+timeout = 3
+kernel_args = ["-v", "beryl-earlyboot=1", "kt_fixed_zones=120", "smp=1"]
 
 [payload.adt]
 tool = "scripts/make-beryl-adt.py"
-cpu_regs = "0"
+cpu_regs = "0,0x100,0x200,0x300,0x400,0x500,0x600,0x700"
 psci_method = "smc"
+chip_id = "6050"
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "beryl_macos_defconfig"
