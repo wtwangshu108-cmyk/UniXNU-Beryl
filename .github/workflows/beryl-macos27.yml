@@ -81,9 +81,10 @@ jobs:
         run: |
           set -euo pipefail
           cd UniXNU
-          ./unixnu defconfig -D "$GITHUB_WORKSPACE/UniXNU-Beryl" beryl_macos_defconfig
-          ./unixnu fetch -D "$GITHUB_WORKSPACE/UniXNU-Beryl"
-          ./unixnu status -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --json
+          SOC_DIR="$GITHUB_WORKSPACE/UniXNU-Beryl/soc/mt6991"
+          ./unixnu defconfig -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" beryl_macos_defconfig
+          ./unixnu fetch -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR"
+          ./unixnu status -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" --json
 
       - name: Build XNU 12377.121.6 (arm64e, 16K pages, source-only)
         shell: bash
@@ -92,17 +93,20 @@ jobs:
         run: |
           set -euo pipefail
           cd UniXNU
-          ./unixnu build kernel --source-only -D "$GITHUB_WORKSPACE/UniXNU-Beryl" -j "$JOBS"
+          SOC_DIR="$GITHUB_WORKSPACE/UniXNU-Beryl/soc/mt6991"
+          ./unixnu build kernel --source-only -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" -j "$JOBS"
 
       - name: Show build diagnostics on failure
         if: failure()
         shell: bash
         run: |
           set -u
-          find "$UNIXNU_OUT" -name '*.log' -o -name 'build-report.json' | sort | while read -r log; do
-            printf '\n===== %s (tail 100) =====\n' "$log"
-            tail -n 100 "$log" || true
-          done
+          if [[ -d "$UNIXNU_OUT" ]]; then
+            find "$UNIXNU_OUT" -name '*.log' -o -name 'build-report.json' | sort | while read -r log; do
+              printf '\n===== %s (tail 100) =====\n' "$log"
+              tail -n 100 "$log" || true
+            done
+          fi
 
       - name: Stage kernel.macho artifact
         shell: bash

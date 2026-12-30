@@ -3,6 +3,7 @@ schema_version = 2
 [board]
 name = "beryl"
 soc = "MT6991"
+soc_source = "mt6991"
 description = "Lenovo Legion Y900 11 (TB711FU) — native macOS 27.3 (arm64e) bring-up"
 kit = "Beryl"
 os_profile = "macos-27.3-26C5035r"

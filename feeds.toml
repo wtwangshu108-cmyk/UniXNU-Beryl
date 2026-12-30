@@ -1,0 +1,4 @@
+[[source]]
+name = "mt6991"
+kind = "soc"
+local = "soc/mt6991"

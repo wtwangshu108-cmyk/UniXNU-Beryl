@@ -1,0 +1,3 @@
+[soc]
+name = "MT6991"
+description = "MediaTek Dimensity 9400+ / 9500s (MT6991) — local Beryl SoC profile"
