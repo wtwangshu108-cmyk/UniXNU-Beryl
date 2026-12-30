@@ -1,0 +1,4 @@
+# Upstream UniXNU macos-27.3 os:patches/xnu/series (zzz-boot-progress.patch) expects
+# the #if defined(XNU_SHENG_PMGR) anchor in bsd/kern/bsd_init.c. It is compiled out on
+# MT6991 because XNU_SHENG_PMGR is unset.
+bsd-init-pmgr-anchor.patch
