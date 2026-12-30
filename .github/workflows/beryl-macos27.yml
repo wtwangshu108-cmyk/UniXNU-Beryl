@@ -4,17 +4,23 @@ on:
   push:
     branches: [macos-27]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS arm64 GitHub Actions runner image
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
 
 permissions:
   contents: read
 
 concurrency:
-  group: beryl-macos27-${{ github.ref }}
+  group: beryl-macos27-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
   cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 180
     env:
       UNIXNU_OUT: ${{ github.workspace }}/UniXNU/out
@@ -48,12 +54,19 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Select Xcode 26.6
+      - name: Select Xcode
         shell: bash
         run: |
           set -euo pipefail
-          sudo xcode-select -s /Applications/Xcode_26.6.app
+          if [[ -d /Applications/Xcode_26.6.app ]]; then
+            sudo xcode-select -s /Applications/Xcode_26.6.app
+          else
+            LATEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+            echo "Selecting latest available Xcode: $LATEST_XCODE"
+            sudo xcode-select -s "$LATEST_XCODE"
+          fi
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Install build and QEMU tools
         shell: bash
