@@ -1,0 +1,54 @@
+name: Build hakios_f2fs_pin (Stage B2 aarch64-linux static)
+
+on:
+  push:
+    branches: [stage-b2-pin]
+    paths:
+      - 'tools/f2fs-pin/**'
+      - '.github/workflows/hakios-f2fs-pin.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install clang and lld
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld binutils file
+
+      - name: Compile freestanding static aarch64 binary
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          clang --target=aarch64-unknown-linux-gnu \
+            -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+            -nostdlib -static -fuse-ld=lld \
+            -Wall -Wextra -Werror \
+            -o out/hakios_f2fs_pin \
+            tools/f2fs-pin/hakios_f2fs_pin.c
+          chmod 755 out/hakios_f2fs_pin
+          ls -lh out/hakios_f2fs_pin
+          file out/hakios_f2fs_pin
+          readelf -h out/hakios_f2fs_pin | grep -E 'Class:|Machine:|Type:|Entry'
+          readelf -d out/hakios_f2fs_pin || true
+          sha256sum out/hakios_f2fs_pin > out/hakios_f2fs_pin.sha256
+          cat out/hakios_f2fs_pin.sha256
+
+      - name: Upload hakios_f2fs_pin artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hakios-f2fs-pin-arm64
+          path: |
+            out/hakios_f2fs_pin
+            out/hakios_f2fs_pin.sha256
+          if-no-files-found: error
+          retention-days: 7
