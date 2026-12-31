@@ -189,6 +189,18 @@ jobs:
                   "  cpuName = OSSymbol::withCStringNoCopy (\"ARM architectural boot CPU\");\n  if (cpuName == nullptr) { armcpu_beryl_step = 0xE71; return false; }\n  armcpu_beryl_step = 12;",
               ),
               (
+                  "  unsigned cpuCount = static_cast<unsigned> (ml_get_max_cpu_number ()) + 1;\n  controller = new IOCPUInterruptController;\n  if ((controller == nullptr) || (controller->initCPUInterruptController (cpuCount, 1) != kIOReturnSuccess)) {",
+                  "  armcpu_beryl_step = 0x121;\n  unsigned cpuCount = static_cast<unsigned> (ml_get_max_cpu_number ()) + 1;\n  armcpu_beryl_val = cpuCount;\n  controller = new IOCPUInterruptController;\n  armcpu_beryl_step = 0x122;\n  if ((controller == nullptr) || (controller->initCPUInterruptController (cpuCount, 1) != kIOReturnSuccess)) {",
+              ),
+              (
+                  "  controller->registerCPUInterruptController ();\n  controller->enableCPUInterrupt (this);\n  if (controller->registerInterrupt (provider, logicalId, this, &ArmCpu::dispatch, nullptr) != kIOReturnSuccess) {",
+                  "  armcpu_beryl_step = 0x123;\n  controller->registerCPUInterruptController ();\n  armcpu_beryl_step = 0x124;\n  armcpu_beryl_val = getCPUNumber ();\n  controller->enableCPUInterrupt (this);\n  armcpu_beryl_step = 0x125;\n  armcpu_beryl_val = ((uint64_t)logicalId << 32) | getCPUNumber ();\n  if (controller->registerInterrupt (provider, logicalId, this, &ArmCpu::dispatch, nullptr) != kIOReturnSuccess) {",
+              ),
+              (
+                  "  gController = controller;",
+                  "  armcpu_beryl_step = 0x126;\n  gController = controller;",
+              ),
+              (
                   "  perfmon_interrupt_handler_func pmi = nullptr;\n  kern_return_t status = ml_processor_register (&info, &machProcessor, &ipi_handler, &pmi);\n  if (status != KERN_SUCCESS) { panic (\"ArmCpu: CPU %u registration failed: %d\", logicalId, status); }",
                   "  perfmon_interrupt_handler_func pmi = nullptr;\n  armcpu_beryl_step = 14;\n  kern_return_t status = ml_processor_register (&info, &machProcessor, &ipi_handler, &pmi);\n  if (status != KERN_SUCCESS) { panic (\"ArmCpu: CPU %u registration failed: %d\", logicalId, status); }",
               ),
