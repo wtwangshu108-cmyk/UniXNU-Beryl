@@ -15,12 +15,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: beryl-macos27-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
+  group: beryl-macos27-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
   cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 180
     env:
       UNIXNU_OUT: ${{ github.workspace }}/UniXNU/out
@@ -90,6 +90,35 @@ jobs:
           key: beryl-macos27-xnu-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('UniXNU-Beryl/configs/beryl_macos_defconfig', 'UniXNU-Beryl/board.toml', 'UniXNU-Beryl/patches/xnu-12377/**', 'UniXNU-Beryl/drivers/**') }}
           restore-keys: |
             beryl-macos27-xnu-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Relocate cached Xcode paths to active runner Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          CUR_XCODE=$(xcode-select -p | sed 's|/Contents/Developer$||')
+          echo "Active Xcode: $CUR_XCODE"
+          XNU_BUILD="UniXNU/out/beryl/macos-27.3-26C5035r/beryl_macos/tree/build/xnu"
+          if [[ -d "$XNU_BUILD" ]]; then
+            python3 - "$XNU_BUILD" "$CUR_XCODE" <<'PY'
+          import re, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          cur = sys.argv[2]
+          pat = re.compile(r'/Applications/Xcode[^/"\' \t\r\n]*\.app')
+          changed = 0
+          for p in root.rglob('*'):
+              if p.is_file() and (p.name.endswith('.json') or p.name.endswith('.d') or p.name.endswith('.mk') or p.name.endswith('.mak')):
+                  try:
+                      txt = p.read_text()
+                  except (OSError, UnicodeDecodeError):
+                      continue
+                  new_txt, n = pat.subn(cur, txt)
+                  if n and new_txt != txt:
+                      p.write_text(new_txt)
+                      changed += 1
+          print(f"Relocated Xcode paths in {changed} cached build files -> {cur}")
+          PY
+          fi
 
       - name: Configure and fetch macOS 27.3 source tree
         shell: bash
