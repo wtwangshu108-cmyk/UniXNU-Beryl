@@ -454,7 +454,7 @@ index 756af52..b2b6dd9 100644
  
  	/*
  	 * Initialize the page tables for the low globals:
-@@ -2161,14 +2223,24 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+@@ -2161,16 +2223,26 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
  	kasan_init();
  #endif /* KASAN */
  
@@ -469,7 +469,9 @@ index 756af52..b2b6dd9 100644
 +	beryl_bootstrap_log("BERYL:V5 TTBR1 live\n");
 +	beryl_bootstrap_fb_row2(5, 0xFF00FF00U);
  
+ #if XNU_MONITOR
  	ml_enable_monitor();
+ #endif
  
  	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
  
