@@ -1,0 +1,95 @@
+name: Preflight XNU 12377 patch series (ubuntu-latest)
+
+on:
+  push:
+    branches: [stage-b2-pin]
+    paths:
+      - '.github/workflows/patch-preflight.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout UniXNU-Beryl (macos-27)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: macos-27
+          path: UniXNU-Beryl
+          persist-credentials: false
+
+      - name: Resolve pinned UniXNU commit
+        id: pins
+        run: |
+          set -euo pipefail
+          python3 - "$GITHUB_WORKSPACE/UniXNU-Beryl/configs/companion-pins.toml" >> "$GITHUB_OUTPUT" <<'PY'
+          import sys, tomllib
+          data = tomllib.loads(open(sys.argv[1], "rb").read().decode())
+          print("unixnu_commit=" + data["companion"]["unixnu"]["commit"])
+          print("unixnu_repo=" + data["companion"]["unixnu"]["repository"])
+          PY
+
+      - name: Checkout UniXNU/UniXNU (pinned)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ steps.pins.outputs.unixnu_repo }}
+          ref: ${{ steps.pins.outputs.unixnu_commit }}
+          path: UniXNU
+          persist-credentials: false
+
+      - name: Resolve exact patch_order via unixnu status --json
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          SOC_DIR="$GITHUB_WORKSPACE/UniXNU-Beryl/soc/mt6991"
+          ./unixnu defconfig -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" beryl_macos_defconfig
+          ./unixnu status -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" --json > "$RUNNER_TEMP/status.json"
+          python3 - "$RUNNER_TEMP/status.json" "$RUNNER_TEMP/patch_order.txt" "$RUNNER_TEMP/xnu_rev.txt" <<'PY'
+          import json, sys, tomllib
+          from pathlib import Path
+          st = json.loads(Path(sys.argv[1]).read_text())
+          patches = st["patch_order"]
+          Path(sys.argv[2]).write_text("\n".join(patches) + "\n")
+          print(f"Resolved {len(patches)} patches")
+          os_prof = tomllib.loads(Path(st["profiles"]["os"], "profile.toml").read_text())
+          rev = os_prof["os"]["xnu_revision"]
+          Path(sys.argv[3]).write_text(rev + "\n")
+          print(f"XNU revision: {rev}")
+          PY
+
+      - name: Shallow-fetch xnu-12377.121.6
+        run: |
+          set -euo pipefail
+          REV=$(cat "$RUNNER_TEMP/xnu_rev.txt")
+          mkdir -p "$RUNNER_TEMP/xnu-work"
+          cd "$RUNNER_TEMP/xnu-work"
+          git init -q
+          git remote add origin https://github.com/apple-oss-distributions/xnu.git
+          git fetch -q --depth 1 origin "$REV"
+          git checkout -q FETCH_HEAD
+
+      - name: Apply every patch in exact UniXNU order
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/xnu-work"
+          FAIL=0
+          IDX=0
+          TOTAL=$(wc -l < "$RUNNER_TEMP/patch_order.txt")
+          while IFS= read -r p; do
+            IDX=$((IDX + 1))
+            NAME=$(basename "$p")
+            if ! git apply --whitespace=nowarn "$p" 2>"$RUNNER_TEMP/err.txt"; then
+              echo "::error::[$IDX/$TOTAL] FAIL: $p"
+              cat "$RUNNER_TEMP/err.txt"
+              FAIL=$((FAIL + 1))
+            else
+              echo "[$IDX/$TOTAL] OK: $NAME"
+            fi
+          done < "$RUNNER_TEMP/patch_order.txt"
+          echo "=== SUMMARY: total=$TOTAL failed=$FAIL ==="
+          if [ "$FAIL" -ne 0 ]; then
+            exit 1
+          fi
