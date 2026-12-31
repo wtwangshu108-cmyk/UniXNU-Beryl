@@ -7,6 +7,7 @@
 #include <libkern/c++/OSSharedPtr.h>
 #include <libkern/c++/OSData.h>
 #include <pexpert/pexpert.h>
+#include <sys/types.h>
 #include "BerylRecovery.h"
 #include "BerylManualRecovery.h"
 #include "BerylPsci.h"
@@ -22,6 +23,19 @@ extern volatile uint32_t armcpu_gic_ready;
 extern volatile uint64_t armcpu_timer_interrupts;
 static inline void beryl_bootstrap_log(const char *) {}
 static inline void beryl_bootstrap_log_end(void) {}
+
+/* Satisfy weak-imported hooks referenced by UniXNU ArmCpu / macos-27.3 patches at static kernel link. */
+void (*arm64_platform_sleep_hook)(boolean_t) = nullptr;
+boolean_t (*arm64_platform_idle_enter_hook)(void *, boolean_t, boolean_t (*)(void)) = nullptr;
+void (*arm64_platform_idle_resume_hook)(void *) = nullptr;
+volatile uint32_t native_legacy_panel_off = 0;
+volatile uint32_t native_external_display_active = 0;
+volatile uint32_t sheng_system_sleeping = 0;
+bool sheng_sched_has_active_gpu_render(void) { return false; }
+void native_exit_trace(int, const char *, int) {}
+volatile int native_gpu_addon_stage = 0;
+volatile int native_owner_root_accepted = 0;
+volatile dev_t native_owner_root_mount_device = static_cast<dev_t>(-1);
 }
 
 static constexpr uintptr_t kConsolePhysical = 0xAEC0F000;
