@@ -1,7 +1,7 @@
 diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
 --- a/iokit/KernelConfigTables.cpp
 +++ b/iokit/KernelConfigTables.cpp
-@@ -103,5 +103,12 @@
+@@ -103,5 +103,11 @@
      "     'IOProviderClass' = IOPlatformExpertDevice;"
      "     'IOProbeScore'    = 500:32;"
      "   }"
