@@ -1,0 +1,202 @@
+name: Beryl macOS 27.3 XNU 12377 arm64e (ubuntu-latest trial)
+
+on:
+  push:
+    branches: [stage-b2-pin]
+    paths:
+      - '.github/workflows/beryl-macos27-linux.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beryl-macos27-linux
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      UNIXNU_TOOLCHAIN: /opt/unixnu-linux
+      UNIXNU_OUT: ${{ github.workspace }}/UniXNU/out
+      JOBS: '4'
+    steps:
+      - name: Free disk space on ubuntu-latest
+        run: |
+          set -euo pipefail
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/.ghcup /usr/local/lib/android || true
+          sudo mkdir -p "$UNIXNU_TOOLCHAIN" "$GITHUB_WORKSPACE/.tmp"
+          sudo chown -R "$USER:$USER" "$UNIXNU_TOOLCHAIN" "$GITHUB_WORKSPACE/.tmp"
+          df -h
+
+      - name: Checkout UniXNU-Beryl (macos-27)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: macos-27
+          path: UniXNU-Beryl
+          persist-credentials: false
+
+      - name: Checkout workflow branch (for reference)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: BerylPin
+          persist-credentials: false
+
+      - name: Resolve pinned UniXNU commit
+        id: pins
+        run: |
+          set -euo pipefail
+          python3 - "$GITHUB_WORKSPACE/UniXNU-Beryl/configs/companion-pins.toml" >> "$GITHUB_OUTPUT" <<'PY'
+          import sys, tomllib
+          data = tomllib.loads(open(sys.argv[1], "rb").read().decode())
+          print("unixnu_commit=" + data["companion"]["unixnu"]["commit"])
+          print("unixnu_repo=" + data["companion"]["unixnu"]["repository"])
+          PY
+
+      - name: Checkout UniXNU/UniXNU (pinned)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: ${{ steps.pins.outputs.unixnu_repo }}
+          ref: ${{ steps.pins.outputs.unixnu_commit }}
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install Linux host build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef \
+            cmake clang lld mtools build-essential pkg-config ninja-build python3 python3-dev \
+            xz-utils libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler
+
+      - name: Restore Linux XNU toolchain cache
+        id: tc-cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.0.0
+        with:
+          path: /opt/unixnu-linux
+          key: unixnu-linux-toolchain-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.pins.outputs.unixnu_commit }}
+
+      - name: Build or restore /usr/bin shims for UniXNU Linux toolchain
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$UNIXNU_TOOLCHAIN/llvm/bin/clang" ]]; then
+            echo "Building UniXNU Linux LLVM + ld64-956.6 + mig + iig + lzfse..."
+            TMPDIR="$GITHUB_WORKSPACE/.tmp" sudo -E python3 "$GITHUB_WORKSPACE/UniXNU/scripts/linux/setup-toolchain.py" \
+              "$UNIXNU_TOOLCHAIN" --package-manager none -j "$JOBS"
+          else
+            echo "Restored cached toolchain; reinstalling /usr/bin shims..."
+            for n in xcrun plutil codesign; do
+              sudo install -m 0755 "$GITHUB_WORKSPACE/UniXNU/scripts/linux/$n" "/usr/bin/$n"
+            done
+          fi
+          ls -lh "$UNIXNU_TOOLCHAIN/llvm/bin/clang" "$UNIXNU_TOOLCHAIN/CommandLineTools/usr/bin/ld" "$UNIXNU_TOOLCHAIN/XcodeDefault.xctoolchain/usr/bin/iig"
+
+      - name: Enable arm64e + 27.0 target in UniXNU Linux glue (ephemeral checkout)
+        run: |
+          set -euo pipefail
+          python3 - "$GITHUB_WORKSPACE/UniXNU" <<'PY'
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+
+          kp = root / "scripts/unixnu/kernel.py"
+          kt = kp.read_text()
+          old_k = """            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': '17.0',
+            'UNIXNU_PLATFORM_PATH': str(fakeroot / 'Platforms/iPhoneOS.platform'),
+            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': 'arm64-apple-ios17.0',
+            'CROSS_EXTRA_FLAGS': '-mllvm -disable-atexit-based-global-dtor-lowering',"""
+          new_k = """            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': os.environ.get('UNIXNU_LINUX_SDK_VERSION', '17.0'),
+            'UNIXNU_PLATFORM_PATH': str(fakeroot / 'Platforms/iPhoneOS.platform'),
+            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'),
+            'DARWIN_TRIPLE': os.environ.get('UNIXNU_LINUX_TRIPLE', 'arm64-apple-ios17.0'),
+            'CROSS_EXTRA_FLAGS': os.environ.get('UNIXNU_LINUX_EXTRA_FLAGS', '-mllvm -disable-atexit-based-global-dtor-lowering'),"""
+          assert old_k in kt, "kernel.py linux_env anchor changed"
+          kp.write_text(kt.replace(old_k, new_k, 1))
+
+          pp = root / "scripts/linux/prepare-xnu.py"
+          pt = pp.read_text()
+          old_p = "subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-arch', 'arm64', '-isysroot', FAKEROOT,"
+          new_p = "import os as _os; subprocess.run(['xcrun', 'clang', '-target', _os.environ.get('DARWIN_TRIPLE', 'arm64-apple-ios17.0'), '-arch', _os.environ.get('UNIXNU_LINUX_ARCH', 'arm64'), '-isysroot', FAKEROOT,"
+          assert old_p in pt, "prepare-xnu.py build_cc_kext anchor changed"
+          pp.write_text(pt.replace(old_p, new_p, 1))
+          print("Patched kernel.py and prepare-xnu.py for arm64e 27.0")
+          PY
+
+      - name: Restore feeds cache
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.0.0
+        with:
+          path: UniXNU/out/feeds
+          key: beryl-macos27-feeds-linux-${{ runner.arch }}-${{ steps.pins.outputs.unixnu_commit }}
+
+      - name: Configure and fetch macOS 27.3 source tree
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          SOC_DIR="$GITHUB_WORKSPACE/UniXNU-Beryl/soc/mt6991"
+          ./unixnu defconfig -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" beryl_macos_defconfig
+          ./unixnu fetch -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR"
+
+      - name: Build XNU 12377.121.6 (arm64e, 16K pages) on Linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UNIXNU_LINUX_SDK_VERSION: '27.0'
+          UNIXNU_LINUX_TRIPLE: 'arm64e-apple-ios27.0'
+          UNIXNU_LINUX_ARCH: 'arm64e'
+          UNIXNU_LINUX_EXTRA_FLAGS: '-fptrauth-function-pointer-type-discrimination -mllvm -disable-atexit-based-global-dtor-lowering -D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1 -D__ARM_ARCH_8_4__=1 -D__ARM_ARCH_8_5__=1'
+        run: |
+          set -euo pipefail
+          cd UniXNU
+          SOC_DIR="$GITHUB_WORKSPACE/UniXNU-Beryl/soc/mt6991"
+          ./unixnu build kernel -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" -j "$JOBS"
+
+      - name: Show build diagnostics on failure
+        if: failure()
+        run: |
+          set -u
+          if [[ -d "$UNIXNU_OUT" ]]; then
+            find "$UNIXNU_OUT" -name 'kernel*.log' -o -name 'BerylBootLog.log' -o -name 'build-report.json' | sort | while read -r log; do
+              printf '\n===== %s (tail 120) =====\n' "$log"
+              tail -n 120 "$log" || true
+            done
+          fi
+
+      - name: Stage and upload beryl-macos27-kernel-linux artifact
+        if: success()
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/beryl-macos27-linux-out"
+          mkdir -p "$OUT"
+          KERNEL=$(find "$UNIXNU_OUT" -path '*/build/xnu/*' -name 'mach.development.bcm2837.unstripped.noctf' -print -quit)
+          test -f "$KERNEL"
+          cp "$KERNEL" "$OUT/kernel.macho"
+          python3 - "$OUT/kernel.macho" "$OUT/manifest.json" <<'PY'
+          import hashlib, json, struct, sys
+          from pathlib import Path
+          data = Path(sys.argv[1]).read_bytes()
+          magic, cputype, cpusubtype = struct.unpack_from("<III", data, 0)
+          meta = {
+              "target": "macos-27.3-26C5035r",
+              "host": "ubuntu-latest",
+              "bytes": len(data),
+              "sha256": hashlib.sha256(data).hexdigest(),
+              "magic": hex(magic),
+              "cputype": hex(cputype),
+              "cpusubtype": hex(cpusubtype),
+          }
+          Path(sys.argv[2]).write_text(json.dumps(meta, indent=2) + "\n")
+          print(json.dumps(meta, indent=2))
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success()
+        with:
+          name: beryl-macos27-kernel-linux
+          path: |
+            ${{ runner.temp }}/beryl-macos27-linux-out/kernel.macho
+            ${{ runner.temp }}/beryl-macos27-linux-out/manifest.json
+          if-no-files-found: error
+          retention-days: 3
