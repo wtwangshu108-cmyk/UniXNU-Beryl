@@ -1,0 +1,40 @@
+diff --git a/osfmk/kern/processor.c b/osfmk/kern/processor.c
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -1172,12 +1172,15 @@
+  * This will also be called against the main processor during system boot,
+  * even though it's already running.
+  */
++extern volatile uint32_t armcpu_beryl_step;
+ void
+ processor_boot(
+ 	processor_t                     processor)
+ {
++	armcpu_beryl_step = 0x3101;
+ 	lck_mtx_lock(&cluster_powerdown_lock);
+ 	lck_mtx_lock(&processor_updown_lock);
++	armcpu_beryl_step = 0x3102;
+ 
+ 	assert(!sched_is_in_sleep());
+ 	assert(!sched_is_cpu_init_completed());
+@@ -1206,12 +1209,19 @@
+ 	if (processor == master_processor) {
+ 		processor->last_startup_reason = REASON_SYSTEM;
+ 
++		armcpu_beryl_step = 0x3104;
+ 		ml_cpu_power_enable(processor->cpu_id);
++		armcpu_beryl_step = 0x3105;
+ 
+ 		processor_t prev = thread_bind(processor);
+-		thread_block(THREAD_CONTINUE_NULL);
++		if (current_processor() != processor) {
++			armcpu_beryl_step = 0x3106;
++			thread_block(THREAD_CONTINUE_NULL);
++		}
++		armcpu_beryl_step = 0x3107;
+ 
+ 		cpu_start(processor->cpu_id);
++		armcpu_beryl_step = 0x3108;
+ 
+ 		assert(processor->state == PROCESSOR_RUNNING);
+ 		processor_update_offline_state(processor, PROCESSOR_OFFLINE_RUNNING);
