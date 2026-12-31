@@ -31,6 +31,8 @@ extern volatile uint32_t armcpu_gic_typer_probe[];
 extern volatile uint32_t armcpu_gic_stride;
 extern volatile uint32_t armcpu_gic_boot[];
 extern volatile uint32_t armcpu_irq_id;
+extern volatile uint32_t armcpu_beryl_step;
+extern volatile uint64_t armcpu_beryl_val;
 extern volatile uint32_t armcpu_smp_requested;
 extern volatile uint32_t armcpu_smp_running;
 extern volatile uint32_t armcpu_smp_step[];
@@ -523,8 +525,10 @@ class BerylBootLog : public IOService {
     p = appendUnsigned (p, pe, armdt_platform_cpu_count, 10);
     p = appendText (p, pe, " dn=");
     p = appendUnsigned (p, pe, armdt_platform_device_count, 10);
-    p = appendText (p, pe, " pct=0x");
-    p = appendUnsigned (p, pe, pct, 16);
+    p = appendText (p, pe, " ac=");
+    p = appendUnsigned (p, pe, armcpu_beryl_step, 16);
+    p = appendText (p, pe, " av=0x");
+    p = appendUnsigned (p, pe, armcpu_beryl_val, 16);
     if (p < pe) { *p++ = '\n'; }
     *p = '\0';
     beryl_bootstrap_log (dline);
@@ -702,6 +706,36 @@ public:
       gFbConsole.setProgress (4, 30);
     }
     emitDiagRow ("S0", BerylFbConsole::kWhite);
+    if (!allReady ()) {
+      waitTicksMs (250, true);
+      emitDiagRow ("S1", BerylFbConsole::kCyan);
+      char xline[224] = {};
+      char *xp = xline;
+      char *xpe = xline + sizeof (xline) - 2;
+      xp = appendText (xp, xpe, "EXTRA bootcpu=");
+      xp = appendUnsigned (xp, xpe, static_cast<uint32_t> (ml_get_boot_cpu_number ()), 10);
+      xp = appendText (xp, xpe, " cpu0=");
+      xp = appendUnsigned (xp, xpe, static_cast<uint32_t> (ml_get_cpu_number (0)), 10);
+      xp = appendText (xp, xpe, " maxcpu=");
+      xp = appendUnsigned (xp, xpe, static_cast<uint32_t> (ml_get_max_cpu_number ()), 10);
+      xp = appendText (xp, xpe, " gst=");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_diag_stage, 10);
+      xp = appendText (xp, xpe, " str=");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_stride, 16);
+      xp = appendText (xp, xpe, " cinit=");
+      xp = appendUnsigned (xp, xpe, armcpu_cpu_init_completed, 10);
+      xp = appendText (xp, xpe, " gb=");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_boot[0], 16);
+      xp = appendText (xp, xpe, "/");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_boot[1], 16);
+      xp = appendText (xp, xpe, "/");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_boot[2], 16);
+      if (xp < xpe) { *xp++ = '\n'; }
+      *xp = '\0';
+      beryl_bootstrap_log (xline);
+      gFbConsole.writeLine (xline, BerylFbConsole::kWhite);
+      gFbConsole.setProgress (10, 30);
+    }
     if (!allReady ()) {
       gFbConsole.writeLine ("DIAG ASYNC: releasing IOKit matching thread so ArmCpu::start() can run...", BerylFbConsole::kCyan);
       retain ();
