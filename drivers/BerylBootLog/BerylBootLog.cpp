@@ -4,6 +4,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <kern/thread.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include <libkern/c++/OSData.h>
 #include <pexpert/pexpert.h>
@@ -18,17 +19,25 @@
 
 extern "C" {
 extern volatile uint32_t armdt_platform_configured;
+extern volatile uint32_t armdt_platform_cpu_count;
+extern volatile uint32_t armdt_platform_device_count;
 extern volatile uint32_t armcpu_registered;
 extern volatile uint32_t armcpu_gic_ready;
 extern volatile uint64_t armcpu_timer_interrupts;
+extern volatile uint32_t armcpu_boot_mpidr;
+extern volatile uint32_t armcpu_cpu_init_completed;
 extern volatile uint32_t armcpu_gic_diag_stage;
-extern volatile uint32_t armcpu_gic_typer_probe;
+extern volatile uint32_t armcpu_gic_typer_probe[];
 extern volatile uint32_t armcpu_gic_stride;
+extern volatile uint32_t armcpu_gic_boot[];
 extern volatile uint32_t armcpu_irq_id;
 extern volatile uint32_t armcpu_smp_requested;
 extern volatile uint32_t armcpu_smp_running;
 extern volatile uint32_t armcpu_smp_step[];
 extern volatile uint32_t armcpu_smp_fail[];
+extern int ml_get_boot_cpu_number(void);
+extern int ml_get_cpu_number(uint32_t phys_id);
+extern int ml_get_max_cpu_number(void);
 extern void beryl_bootstrap_log(const char *message);
 extern void beryl_bootstrap_value(const char *label, unsigned long value);
 static inline void beryl_bootstrap_log_end(void) {}
@@ -462,6 +471,175 @@ static void recordArm64eAndPsciProbe(IOMemoryMap *console)
 class BerylBootLog : public IOService {
   OSDeclareDefaultStructors (BerylBootLog)
   OSSharedPtr<IOMemoryMap> mConsole;
+  unsigned mPid1Mode = 0;
+  unsigned mAutoFastboot = 0;
+  bool mQualification = false;
+  BerylResetMethod mResetMethod = BerylResetMethod::Off;
+
+  static bool allReady (void)
+  {
+    return armdt_platform_configured != 0 && armcpu_registered != 0 &&
+           armcpu_gic_ready != 0 && armcpu_timer_interrupts != 0;
+  }
+
+  static void waitTicksMs (uint32_t ms, bool stopWhenReady)
+  {
+    uint64_t frq = 0, t0 = 0, t1 = 0;
+    __asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (frq));
+    const uint64_t target = ((frq >= 1000ULL) ? (frq / 1000ULL) : 13000ULL) * ms;
+    __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (t0));
+    const uint32_t maxSpins = ms > 1000 ? 120000000U : 30000000U;
+    for (uint32_t k = 0; k < maxSpins; k++) {
+      __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (t1));
+      if ((t1 - t0) >= target) { break; }
+      if (stopWhenReady && allReady ()) { break; }
+    }
+  }
+
+  static void emitDiagRow (const char *tag, uint32_t color)
+  {
+    uint64_t pct = 0;
+    __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (pct));
+    char dline[224] = {};
+    char *p = dline;
+    char *pe = dline + sizeof (dline) - 2;
+    p = appendText (p, pe, "DIAG ");
+    p = appendText (p, pe, tag);
+    p = appendText (p, pe, " plat=");
+    p = appendUnsigned (p, pe, armdt_platform_configured, 10);
+    p = appendText (p, pe, " reg=");
+    p = appendUnsigned (p, pe, armcpu_registered, 10);
+    p = appendText (p, pe, " gic=");
+    p = appendUnsigned (p, pe, armcpu_gic_ready, 10);
+    p = appendText (p, pe, " tmr=");
+    p = appendUnsigned (p, pe, armcpu_timer_interrupts, 10);
+    p = appendText (p, pe, " bmp=");
+    p = appendUnsigned (p, pe, armcpu_boot_mpidr, 16);
+    p = appendText (p, pe, " t0=");
+    p = appendUnsigned (p, pe, armcpu_gic_typer_probe[0], 16);
+    p = appendText (p, pe, " t1=");
+    p = appendUnsigned (p, pe, armcpu_gic_typer_probe[1], 16);
+    p = appendText (p, pe, " cn=");
+    p = appendUnsigned (p, pe, armdt_platform_cpu_count, 10);
+    p = appendText (p, pe, " dn=");
+    p = appendUnsigned (p, pe, armdt_platform_device_count, 10);
+    p = appendText (p, pe, " pct=0x");
+    p = appendUnsigned (p, pe, pct, 16);
+    if (p < pe) { *p++ = '\n'; }
+    *p = '\0';
+    beryl_bootstrap_log (dline);
+    gFbConsole.writeLine (dline, color);
+  }
+
+  static void threadEntry (void *arg, wait_result_t)
+  {
+    auto *self = static_cast<BerylBootLog *> (arg);
+    self->runCheckpoints ();
+    self->release ();
+  }
+
+  void runCheckpoints (void)
+  {
+    for (unsigned slice = 0; slice < 8 && !allReady (); slice++) {
+      waitTicksMs (500, true);
+      const char *tags[8] = {"T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7"};
+      emitDiagRow (tags[slice], BerylFbConsole::kCyan);
+      gFbConsole.setProgress (6 + slice * 2, 30);
+    }
+    uint64_t mpidr;
+    unsigned bootArg = 0;
+    char runToken[33] = {};
+    __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (mpidr));
+    PE_parse_boot_argn ("beryl-earlyboot", &bootArg, sizeof (bootArg));
+    const bool tokenPresent = PE_parse_boot_argn ("beryl-run", runToken, sizeof (runToken));
+    bool tokenValid = tokenPresent && runToken[32] == '\0';
+    for (unsigned index = 0; tokenValid && index < 32; index++) {
+      const char digit = runToken[index];
+      tokenValid = (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
+    }
+    const bool passed = tokenValid && bootArg == 1 && armdt_platform_configured == 1 && armcpu_registered >= 1 &&
+                        armcpu_gic_ready == 1 && armcpu_timer_interrupts != 0 &&
+                        (mpidr & 0xff00ffffffULL) == 0;
+    char line[224] = "BERYL-XNU: darwin=" BERYL_XNU_DARWIN " build=" BERYL_XNU_BUILD " run=";
+    char *at = line + sizeof ("BERYL-XNU: darwin=" BERYL_XNU_DARWIN " build=" BERYL_XNU_BUILD " run=") - 1;
+    char *end = line + sizeof (line) - 2;
+    at = appendText (at, end, tokenValid ? runToken : "invalid");
+    at = appendText (at, end, " bootarg=");
+    at = appendUnsigned (at, end, bootArg, 10);
+    at = appendText (at, end, " registered=");
+    at = appendUnsigned (at, end, armcpu_registered, 10);
+    at = appendText (at, end, " platform=");
+    at = appendUnsigned (at, end, armdt_platform_configured, 10);
+    at = appendText (at, end, " gic=");
+    at = appendUnsigned (at, end, armcpu_gic_ready, 10);
+    at = appendText (at, end, " timer=");
+    at = appendUnsigned (at, end, armcpu_timer_interrupts, 10);
+    at = appendText (at, end, " mpidr=0x");
+    at = appendUnsigned (at, end, mpidr, 16);
+    at = appendText (at, end, passed ? " checkpoint=PASS" : " checkpoint=FAIL");
+    if (at < end) { *at++ = '\n'; }
+    const size_t length = static_cast<size_t> (at - line);
+    const bool checkpointSaved = appendRamoops (mConsole.get (), line, length);
+    line[length] = '\0';
+    gFbConsole.writeLine (line, passed ? BerylFbConsole::kGreen : BerylFbConsole::kRed);
+    if (!passed) {
+      char xline[224] = {};
+      char *xp = xline;
+      char *xpe = xline + sizeof (xline) - 2;
+      xp = appendText (xp, xpe, "EXTRA bootcpu=");
+      xp = appendUnsigned (xp, xpe, static_cast<uint32_t> (ml_get_boot_cpu_number ()), 10);
+      xp = appendText (xp, xpe, " cpu0=");
+      xp = appendUnsigned (xp, xpe, static_cast<uint32_t> (ml_get_cpu_number (0)), 10);
+      xp = appendText (xp, xpe, " maxcpu=");
+      xp = appendUnsigned (xp, xpe, static_cast<uint32_t> (ml_get_max_cpu_number ()), 10);
+      xp = appendText (xp, xpe, " gst=");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_diag_stage, 10);
+      xp = appendText (xp, xpe, " str=");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_stride, 16);
+      xp = appendText (xp, xpe, " cinit=");
+      xp = appendUnsigned (xp, xpe, armcpu_cpu_init_completed, 10);
+      xp = appendText (xp, xpe, " gb=");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_boot[0], 16);
+      xp = appendText (xp, xpe, "/");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_boot[1], 16);
+      xp = appendText (xp, xpe, "/");
+      xp = appendUnsigned (xp, xpe, armcpu_gic_boot[2], 16);
+      xp = appendText (xp, xpe, " smp=");
+      xp = appendUnsigned (xp, xpe, armcpu_smp_requested, 10);
+      xp = appendText (xp, xpe, "/");
+      xp = appendUnsigned (xp, xpe, armcpu_smp_running, 10);
+      xp = appendText (xp, xpe, "/");
+      xp = appendUnsigned (xp, xpe, armcpu_smp_step[1], 10);
+      xp = appendText (xp, xpe, "/");
+      xp = appendUnsigned (xp, xpe, armcpu_smp_fail[1], 10);
+      if (xp < xpe) { *xp++ = '\n'; }
+      *xp = '\0';
+      beryl_bootstrap_log (xline);
+      gFbConsole.writeLine (xline, BerylFbConsole::kWhite);
+    }
+    gFbConsole.setProgress (passed ? 26 : 22, 30);
+    IOLog ("%s", line);
+    if (checkpointSaved) { recordArm64eAndPsciProbe (mConsole.get ()); }
+    registerService ();
+    if (mPid1Mode == 1) {
+      if (!passed || !checkpointSaved || !pid1Initialize (mConsole.get (), runToken, false)) { return; }
+      beryl_bootstrap_log("BERYL:DL continuing to RAM root and PID1; recovery watchdog disabled\n");
+      return;
+    }
+    if (mQualification) {
+      if (passed && checkpointSaved && mResetMethod != BerylResetMethod::Off) {
+        recoverToFastboot (mConsole.get (), runToken, mResetMethod, true);
+      }
+      for (;;) { __asm__ volatile ("wfe"); }
+    }
+    if (passed && checkpointSaved && mAutoFastboot == 1) {
+      gFbConsole.writeLine ("PASS! Returning to Android in 3s via recovery reset...", BerylFbConsole::kGreen);
+      gFbConsole.setProgress (30, 30);
+      waitTicksMs (3000, false);
+      recoverToFastboot (mConsole.get (), runToken);
+    }
+    if (passed && checkpointSaved && mAutoFastboot == 0) { waitForManualRecovery (mConsole.get (), runToken); }
+  }
 public:
   bool start (IOService *provider) override
   {
@@ -515,128 +693,27 @@ public:
       beryl_bootstrap_log("BERYL:DL console mapped; early sink ending\n");
       beryl_bootstrap_log_end();
     }
-    auto logDiag = [&](const char *tag, uint64_t extraA, uint64_t extraB, uint32_t color) {
-      uint64_t pct = 0;
-      __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (pct));
-      char dline[224] = {};
-      char *p = dline;
-      char *pe = dline + sizeof (dline) - 2;
-      p = appendText (p, pe, "DIAG ");
-      p = appendText (p, pe, tag);
-      p = appendText (p, pe, " plat=");
-      p = appendUnsigned (p, pe, armdt_platform_configured, 10);
-      p = appendText (p, pe, " reg=");
-      p = appendUnsigned (p, pe, armcpu_registered, 10);
-      p = appendText (p, pe, " gic=");
-      p = appendUnsigned (p, pe, armcpu_gic_ready, 10);
-      p = appendText (p, pe, " tmr=");
-      p = appendUnsigned (p, pe, armcpu_timer_interrupts, 10);
-      p = appendText (p, pe, " gst=");
-      p = appendUnsigned (p, pe, armcpu_gic_diag_stage, 10);
-      p = appendText (p, pe, " irq=");
-      p = appendUnsigned (p, pe, armcpu_irq_id, 10);
-      p = appendText (p, pe, " pct=0x");
-      p = appendUnsigned (p, pe, pct, 16);
-      p = appendText (p, pe, " a=");
-      p = appendUnsigned (p, pe, extraA, 16);
-      p = appendText (p, pe, " b=");
-      p = appendUnsigned (p, pe, extraB, 16);
-      if (p < pe) { *p++ = '\n'; }
-      *p = '\0';
-      beryl_bootstrap_log (dline);
-      gFbConsole.writeLine (dline, color);
-    };
+    mPid1Mode = pid1Mode;
+    mAutoFastboot = autoFastboot;
+    mQualification = qualification;
+    mResetMethod = resetMethod;
     if (gFbConsole.initializeFromDT (BERYL_XNU_DARWIN, BERYL_XNU_BUILD)) {
-      gFbConsole.writeLine ("Ramoops console mapped; running bounded platform/GIC/timer probe...", BerylFbConsole::kCyan);
-      gFbConsole.setProgress (5, 30);
+      gFbConsole.writeLine ("Ramoops console mapped; checking platform/GIC/timer (no blocking IODelay)...", BerylFbConsole::kCyan);
+      gFbConsole.setProgress (4, 30);
     }
-    logDiag ("S0", armcpu_gic_stride, armcpu_gic_typer_probe, BerylFbConsole::kWhite);
-    uint64_t frqNow = 0;
-    __asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (frqNow));
-    const uint64_t stepTicks = (frqNow >= 1000ULL) ? (frqNow / 2ULL) : 6500000ULL;
-    uint32_t spins = 0;
-    for (unsigned slice = 0; slice < 4 &&
-         (!armdt_platform_configured || !armcpu_registered || !armcpu_gic_ready || !armcpu_timer_interrupts); slice++) {
-      uint64_t t0 = 0, t1 = 0;
-      __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (t0));
-      for (uint32_t k = 0; k < 15000000U; k++) {
-        __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (t1));
-        if ((t1 - t0) >= stepTicks) { break; }
-        spins++;
-        if (armdt_platform_configured && armcpu_registered && armcpu_gic_ready && armcpu_timer_interrupts) { break; }
+    emitDiagRow ("S0", BerylFbConsole::kWhite);
+    if (!allReady ()) {
+      gFbConsole.writeLine ("DIAG ASYNC: releasing IOKit matching thread so ArmCpu::start() can run...", BerylFbConsole::kCyan);
+      retain ();
+      thread_t worker = THREAD_NULL;
+      if (kernel_thread_start (&BerylBootLog::threadEntry, this, &worker) == KERN_SUCCESS) {
+        thread_deallocate (worker);
+        return true;
       }
-      logDiag (slice == 0 ? "S1" : (slice == 1 ? "S2" : (slice == 2 ? "S3" : "S4")), t1 - t0, spins, BerylFbConsole::kCyan);
-      gFbConsole.setProgress (6 + slice * 2, 30);
+      release ();
+      gFbConsole.writeLine ("DIAG ASYNC failed; running inline...", BerylFbConsole::kRed);
     }
-    logDiag ("PRE-IODELAY", frqNow, armcpu_smp_step[1], BerylFbConsole::kWhite);
-    uint64_t d0 = 0, d1 = 0;
-    __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (d0));
-    IODelay (1000);
-    __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (d1));
-    logDiag ("POST-IODELAY", d1 - d0, armcpu_smp_fail[1], BerylFbConsole::kGreen);
-    gFbConsole.setProgress (16, 30);
-    uint64_t mpidr;
-    unsigned bootArg = 0;
-    char runToken[33] = {};
-    __asm__ volatile ("mrs %0, mpidr_el1" : "=r" (mpidr));
-    PE_parse_boot_argn ("beryl-earlyboot", &bootArg, sizeof (bootArg));
-    const bool tokenPresent = PE_parse_boot_argn ("beryl-run", runToken, sizeof (runToken));
-    bool tokenValid = tokenPresent && runToken[32] == '\0';
-    for (unsigned index = 0; tokenValid && index < 32; index++) {
-      const char digit = runToken[index];
-      tokenValid = (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
-    }
-    const bool passed = tokenValid && bootArg == 1 && armdt_platform_configured == 1 && armcpu_registered >= 1 &&
-                        armcpu_gic_ready == 1 && armcpu_timer_interrupts != 0 &&
-                        (mpidr & 0xff00ffffffULL) == 0;
-    char line[224] = "BERYL-XNU: darwin=" BERYL_XNU_DARWIN " build=" BERYL_XNU_BUILD " run=";
-    char *at = line + sizeof ("BERYL-XNU: darwin=" BERYL_XNU_DARWIN " build=" BERYL_XNU_BUILD " run=") - 1;
-    char *end = line + sizeof (line) - 2;
-    at = appendText (at, end, tokenValid ? runToken : "invalid");
-    at = appendText (at, end, " bootarg=");
-    at = appendUnsigned (at, end, bootArg, 10);
-    at = appendText (at, end, " registered=");
-    at = appendUnsigned (at, end, armcpu_registered, 10);
-    at = appendText (at, end, " platform=");
-    at = appendUnsigned (at, end, armdt_platform_configured, 10);
-    at = appendText (at, end, " gic=");
-    at = appendUnsigned (at, end, armcpu_gic_ready, 10);
-    at = appendText (at, end, " timer=");
-    at = appendUnsigned (at, end, armcpu_timer_interrupts, 10);
-    at = appendText (at, end, " mpidr=0x");
-    at = appendUnsigned (at, end, mpidr, 16);
-    at = appendText (at, end, passed ? " checkpoint=PASS" : " checkpoint=FAIL");
-    if (at < end) { *at++ = '\n'; }
-    const size_t length = static_cast<size_t> (at - line);
-    const bool checkpointSaved = appendRamoops (mConsole.get (), line, length);
-    line[length] = '\0';
-    gFbConsole.writeLine (line, passed ? BerylFbConsole::kGreen : BerylFbConsole::kRed);
-    logDiag ("END", (static_cast<uint64_t>(armcpu_smp_requested) << 32) | armcpu_smp_running,
-             (static_cast<uint64_t>(armcpu_smp_step[1]) << 32) | armcpu_smp_fail[1],
-             passed ? BerylFbConsole::kGreen : BerylFbConsole::kWhite);
-    gFbConsole.setProgress (passed ? 24 : 18, 30);
-    IOLog ("%s", line);
-    if (checkpointSaved) { recordArm64eAndPsciProbe (mConsole.get ()); }
-    gFbConsole.writeLine ("POST-PROBE; registering service...", BerylFbConsole::kCyan);
-    registerService ();
-    gFbConsole.writeLine ("POST-REGISTER", BerylFbConsole::kCyan);
-    if (pid1Mode == 1) {
-      if (!passed || !checkpointSaved || !pid1Initialize (mConsole.get (), runToken, false)) { return false; }
-      beryl_bootstrap_log("BERYL:DL continuing to RAM root and PID1; recovery watchdog disabled\n");
-      return true;
-    }
-    if (qualification) {
-      if (passed && checkpointSaved && resetMethod != BerylResetMethod::Off) {
-        recoverToFastboot (mConsole.get (), runToken, resetMethod, true);
-      }
-      // No alternate reset, manual-watchdog helper or later userspace on this path.
-      for (;;) { __asm__ volatile ("wfe"); }
-    }
-    if (passed && checkpointSaved && autoFastboot == 1) {
-      if (gFbConsole.plane0 != 0) { IODelay (5000000); }
-      recoverToFastboot (mConsole.get (), runToken);
-    }
-    if (passed && checkpointSaved && autoFastboot == 0) { waitForManualRecovery (mConsole.get (), runToken); }
+    runCheckpoints ();
     return true;
   }
 };
