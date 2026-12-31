@@ -4,3 +4,4 @@ beryl-entry-fb-breadcrumb.patch
 beryl-vm-fb-breadcrumb.patch
 beryl-earlyboot-trustcache.patch
 beryl-iocpu-diag.patch
+beryl-maxcpus-diag.patch

@@ -545,7 +545,9 @@ class BerylBootLog : public IOService {
   void runCheckpoints (void)
   {
     for (unsigned slice = 0; slice < 8 && !allReady (); slice++) {
+      thread_block (THREAD_CONTINUE_NULL);
       waitTicksMs (500, true);
+      thread_block (THREAD_CONTINUE_NULL);
       const char *tags[8] = {"T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7"};
       emitDiagRow (tags[slice], BerylFbConsole::kCyan);
       gFbConsole.setProgress (6 + slice * 2, 30);
