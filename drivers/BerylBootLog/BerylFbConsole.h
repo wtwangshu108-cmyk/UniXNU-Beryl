@@ -260,7 +260,7 @@ struct BerylFbConsole {
     const char *mid = " (xnu-";
     for (const char *p = mid; *p && n < sizeof(sub) - 1; p++) { sub[n++] = *p; }
     for (const char *p = buildVersion; *p && n < sizeof(sub) - 1; p++) { sub[n++] = *p; }
-    const char *tail = ")  |  4K-page  |  ReadOnly mockfs + EL0 PID1";
+    const char *tail = ")  |  arm64e 16K  |  MT6991 live diagnostics";
     for (const char *p = tail; *p && n < sizeof(sub) - 1; p++) { sub[n++] = *p; }
     sub[n] = '\0';
     drawTextAt(kMarginX, 58, sub, kWhite, kHeaderBg);

@@ -21,7 +21,16 @@ extern volatile uint32_t armdt_platform_configured;
 extern volatile uint32_t armcpu_registered;
 extern volatile uint32_t armcpu_gic_ready;
 extern volatile uint64_t armcpu_timer_interrupts;
-static inline void beryl_bootstrap_log(const char *) {}
+extern volatile uint32_t armcpu_gic_diag_stage;
+extern volatile uint32_t armcpu_gic_typer_probe;
+extern volatile uint32_t armcpu_gic_stride;
+extern volatile uint32_t armcpu_irq_id;
+extern volatile uint32_t armcpu_smp_requested;
+extern volatile uint32_t armcpu_smp_running;
+extern volatile uint32_t armcpu_smp_step[];
+extern volatile uint32_t armcpu_smp_fail[];
+extern void beryl_bootstrap_log(const char *message);
+extern void beryl_bootstrap_value(const char *label, unsigned long value);
 static inline void beryl_bootstrap_log_end(void) {}
 
 /* Satisfy weak-imported hooks referenced by UniXNU ArmCpu / macos-27.3 patches at static kernel link. */
@@ -506,13 +515,66 @@ public:
       beryl_bootstrap_log("BERYL:DL console mapped; early sink ending\n");
       beryl_bootstrap_log_end();
     }
+    auto logDiag = [&](const char *tag, uint64_t extraA, uint64_t extraB, uint32_t color) {
+      uint64_t pct = 0;
+      __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (pct));
+      char dline[224] = {};
+      char *p = dline;
+      char *pe = dline + sizeof (dline) - 2;
+      p = appendText (p, pe, "DIAG ");
+      p = appendText (p, pe, tag);
+      p = appendText (p, pe, " plat=");
+      p = appendUnsigned (p, pe, armdt_platform_configured, 10);
+      p = appendText (p, pe, " reg=");
+      p = appendUnsigned (p, pe, armcpu_registered, 10);
+      p = appendText (p, pe, " gic=");
+      p = appendUnsigned (p, pe, armcpu_gic_ready, 10);
+      p = appendText (p, pe, " tmr=");
+      p = appendUnsigned (p, pe, armcpu_timer_interrupts, 10);
+      p = appendText (p, pe, " gst=");
+      p = appendUnsigned (p, pe, armcpu_gic_diag_stage, 10);
+      p = appendText (p, pe, " irq=");
+      p = appendUnsigned (p, pe, armcpu_irq_id, 10);
+      p = appendText (p, pe, " pct=0x");
+      p = appendUnsigned (p, pe, pct, 16);
+      p = appendText (p, pe, " a=");
+      p = appendUnsigned (p, pe, extraA, 16);
+      p = appendText (p, pe, " b=");
+      p = appendUnsigned (p, pe, extraB, 16);
+      if (p < pe) { *p++ = '\n'; }
+      *p = '\0';
+      beryl_bootstrap_log (dline);
+      gFbConsole.writeLine (dline, color);
+    };
     if (gFbConsole.initializeFromDT (BERYL_XNU_DARWIN, BERYL_XNU_BUILD)) {
-      gFbConsole.writeLine ("Ramoops console mapped; waiting for platform/GIC/timer checkpoints...", BerylFbConsole::kCyan);
+      gFbConsole.writeLine ("Ramoops console mapped; running bounded platform/GIC/timer probe...", BerylFbConsole::kCyan);
+      gFbConsole.setProgress (5, 30);
     }
-    for (unsigned attempt = 0; attempt < 200 &&
-         (!armdt_platform_configured || !armcpu_registered || !armcpu_gic_ready || !armcpu_timer_interrupts); attempt++) {
-      IODelay (10000);
+    logDiag ("S0", armcpu_gic_stride, armcpu_gic_typer_probe, BerylFbConsole::kWhite);
+    uint64_t frqNow = 0;
+    __asm__ volatile ("mrs %0, cntfrq_el0" : "=r" (frqNow));
+    const uint64_t stepTicks = (frqNow >= 1000ULL) ? (frqNow / 2ULL) : 6500000ULL;
+    uint32_t spins = 0;
+    for (unsigned slice = 0; slice < 4 &&
+         (!armdt_platform_configured || !armcpu_registered || !armcpu_gic_ready || !armcpu_timer_interrupts); slice++) {
+      uint64_t t0 = 0, t1 = 0;
+      __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (t0));
+      for (uint32_t k = 0; k < 15000000U; k++) {
+        __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (t1));
+        if ((t1 - t0) >= stepTicks) { break; }
+        spins++;
+        if (armdt_platform_configured && armcpu_registered && armcpu_gic_ready && armcpu_timer_interrupts) { break; }
+      }
+      logDiag (slice == 0 ? "S1" : (slice == 1 ? "S2" : (slice == 2 ? "S3" : "S4")), t1 - t0, spins, BerylFbConsole::kCyan);
+      gFbConsole.setProgress (6 + slice * 2, 30);
     }
+    logDiag ("PRE-IODELAY", frqNow, armcpu_smp_step[1], BerylFbConsole::kWhite);
+    uint64_t d0 = 0, d1 = 0;
+    __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (d0));
+    IODelay (1000);
+    __asm__ volatile ("mrs %0, cntpct_el0" : "=r" (d1));
+    logDiag ("POST-IODELAY", d1 - d0, armcpu_smp_fail[1], BerylFbConsole::kGreen);
+    gFbConsole.setProgress (16, 30);
     uint64_t mpidr;
     unsigned bootArg = 0;
     char runToken[33] = {};
@@ -549,9 +611,15 @@ public:
     const bool checkpointSaved = appendRamoops (mConsole.get (), line, length);
     line[length] = '\0';
     gFbConsole.writeLine (line, passed ? BerylFbConsole::kGreen : BerylFbConsole::kRed);
+    logDiag ("END", (static_cast<uint64_t>(armcpu_smp_requested) << 32) | armcpu_smp_running,
+             (static_cast<uint64_t>(armcpu_smp_step[1]) << 32) | armcpu_smp_fail[1],
+             passed ? BerylFbConsole::kGreen : BerylFbConsole::kWhite);
+    gFbConsole.setProgress (passed ? 24 : 18, 30);
     IOLog ("%s", line);
     if (checkpointSaved) { recordArm64eAndPsciProbe (mConsole.get ()); }
+    gFbConsole.writeLine ("POST-PROBE; registering service...", BerylFbConsole::kCyan);
     registerService ();
+    gFbConsole.writeLine ("POST-REGISTER", BerylFbConsole::kCyan);
     if (pid1Mode == 1) {
       if (!passed || !checkpointSaved || !pid1Initialize (mConsole.get (), runToken, false)) { return false; }
       beryl_bootstrap_log("BERYL:DL continuing to RAM root and PID1; recovery watchdog disabled\n");
