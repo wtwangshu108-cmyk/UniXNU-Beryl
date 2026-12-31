@@ -550,7 +550,7 @@ diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
 index 48f9405..cef0f9c 100644
 --- a/osfmk/kern/debug.c
 +++ b/osfmk/kern/debug.c
-@@ -1252,6 +1252,30 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+@@ -1252,6 +1252,31 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
      uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller, const char *panic_initiator)
  {
  #pragma clang diagnostic pop
@@ -558,6 +558,7 @@ index 48f9405..cef0f9c 100644
 +	{
 +		extern volatile unsigned long beryl_bootstrap_console;
 +		extern volatile unsigned long beryl_bootstrap_fb;
++		extern void beryl_bootstrap_log(const char *message);
 +		extern void beryl_bootstrap_value(const char *label, unsigned long value);
 +		extern void beryl_bootstrap_fb_panic(const char *fmt, unsigned long esr, unsigned long far, unsigned long elr, unsigned long caller);
 +		unsigned long _esr = 0, _far = 0, _elr = 0;
