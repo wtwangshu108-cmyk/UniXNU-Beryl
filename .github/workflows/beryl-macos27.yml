@@ -119,6 +119,7 @@ jobs:
           print(f"Relocated Xcode paths in {changed} cached build files -> {cur}")
           PY
           fi
+          rm -f UniXNU/out/beryl/macos-27.3-26C5035r/beryl_macos/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.* || true
 
       - name: Configure and fetch macOS 27.3 source tree
         shell: bash
@@ -182,6 +183,23 @@ jobs:
               "cputype": hex(cputype),
               "cpusubtype": hex(cpusubtype),
           }
+          # Verify standalone MH_EXECUTE emitted non-empty __TEXT,__thread_starts
+          ncmds = struct.unpack_from("<I", data, 16)[0]
+          off = 32
+          ts_sz = 0
+          for _ in range(ncmds):
+              cmd, csz = struct.unpack_from("<II", data, off)
+              if cmd == 0x19:
+                  nsects = struct.unpack_from("<I", data, off + 64)[0]
+                  so = off + 72
+                  for _ in range(nsects):
+                      sn, sgn, sva, ssz = struct.unpack_from("<16s16sQQ", data, so)
+                      if sgn.rstrip(b"\0") == b"__TEXT" and sn.rstrip(b"\0") == b"__thread_starts":
+                          ts_sz = ssz
+                      so += 80
+              off += csz
+          meta["thread_starts_bytes"] = ts_sz
+          assert ts_sz > 0, f"Standalone arm64e kernel missing __TEXT,__thread_starts (size={ts_sz})"
           Path(sys.argv[2]).write_text(json.dumps(meta, indent=2) + "\n")
           print(json.dumps(meta, indent=2))
           PY
