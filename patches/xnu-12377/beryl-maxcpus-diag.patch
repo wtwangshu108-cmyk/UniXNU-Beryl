@@ -1,11 +1,13 @@
 diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_common.c
 --- a/osfmk/arm/machine_routines_common.c
 +++ b/osfmk/arm/machine_routines_common.c
-@@ -1340,17 +1340,23 @@
+@@ -1340,17 +1340,27 @@
  	return ml_get_max_cpu_number();
  }
  
 +extern volatile uint32_t armcpu_beryl_step;
++extern void beryl_bootstrap_log(const char *message);
++extern void beryl_bootstrap_fb_row2(unsigned int stage, unsigned int color);
  void
  ml_set_max_cpus(unsigned int max_cpus __unused)
  {
@@ -22,6 +24,8 @@ diff --git a/osfmk/arm/machine_routines_common.c b/osfmk/arm/machine_routines_co
 +	armcpu_beryl_step = 0x2214;
  	lck_mtx_unlock(&max_cpus_lock);
 +	armcpu_beryl_step = 0x2215;
++	beryl_bootstrap_log("MC:2215 unlock returned\n");
++	beryl_bootstrap_fb_row2(0, 0xFF00FFFFU);
  }
  
  unsigned int

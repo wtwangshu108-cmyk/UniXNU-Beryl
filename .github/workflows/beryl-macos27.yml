@@ -146,7 +146,7 @@ jobs:
           edits = [
               (
                   "volatile uint32_t armcpu_registered = 0;",
-                  "volatile uint32_t armcpu_registered = 0;\nvolatile uint32_t armcpu_beryl_step = 0;\nvolatile uint64_t armcpu_beryl_val = 0;",
+                  "volatile uint32_t armcpu_registered = 0;\nvolatile uint32_t armcpu_beryl_step = 0;\nvolatile uint64_t armcpu_beryl_val = 0;\nextern \"C\" void beryl_bootstrap_log(const char *);\nextern \"C\" void beryl_bootstrap_fb_row2(unsigned int, unsigned int);",
               ),
               (
                   "bool ArmCpu::mapGic (void)\n{",
@@ -194,23 +194,23 @@ jobs:
               ),
               (
                   "  controller->registerCPUInterruptController ();\n  controller->enableCPUInterrupt (this);\n  if (controller->registerInterrupt (provider, logicalId, this, &ArmCpu::dispatch, nullptr) != kIOReturnSuccess) {",
-                  "  armcpu_beryl_step = 0x123;\n  controller->registerCPUInterruptController ();\n  armcpu_beryl_step = 0x124;\n  armcpu_beryl_val = getCPUNumber ();\n  controller->enableCPUInterrupt (this);\n  armcpu_beryl_step = 0x125;\n  armcpu_beryl_val = ((uint64_t)logicalId << 32) | getCPUNumber ();\n  if (controller->registerInterrupt (provider, logicalId, this, &ArmCpu::dispatch, nullptr) != kIOReturnSuccess) {",
+                  "  armcpu_beryl_step = 0x123;\n  beryl_bootstrap_fb_row2 (1, 0xFF00FF00U);\n  controller->registerCPUInterruptController ();\n  armcpu_beryl_step = 0x124;\n  beryl_bootstrap_fb_row2 (2, 0xFFFFFF00U);\n  armcpu_beryl_val = getCPUNumber ();\n  controller->enableCPUInterrupt (this);\n  armcpu_beryl_step = 0x125;\n  beryl_bootstrap_fb_row2 (3, 0xFFFF8800U);\n  armcpu_beryl_val = ((uint64_t)logicalId << 32) | getCPUNumber ();\n  if (controller->registerInterrupt (provider, logicalId, this, &ArmCpu::dispatch, nullptr) != kIOReturnSuccess) {",
               ),
               (
                   "  gController = controller;",
-                  "  armcpu_beryl_step = 0x126;\n  gController = controller;",
+                  "  armcpu_beryl_step = 0x126;\n  beryl_bootstrap_fb_row2 (4, 0xFFFF00FFU);\n  gController = controller;",
               ),
               (
                   "  perfmon_interrupt_handler_func pmi = nullptr;\n  kern_return_t status = ml_processor_register (&info, &machProcessor, &ipi_handler, &pmi);\n  if (status != KERN_SUCCESS) { panic (\"ArmCpu: CPU %u registration failed: %d\", logicalId, status); }",
-                  "  perfmon_interrupt_handler_func pmi = nullptr;\n  armcpu_beryl_step = 14;\n  kern_return_t status = ml_processor_register (&info, &machProcessor, &ipi_handler, &pmi);\n  if (status != KERN_SUCCESS) { panic (\"ArmCpu: CPU %u registration failed: %d\", logicalId, status); }",
+                  "  perfmon_interrupt_handler_func pmi = nullptr;\n  armcpu_beryl_step = 14;\n  beryl_bootstrap_fb_row2 (5, 0xFF0088FFU);\n  kern_return_t status = ml_processor_register (&info, &machProcessor, &ipi_handler, &pmi);\n  if (status != KERN_SUCCESS) { panic (\"ArmCpu: CPU %u registration failed: %d\", logicalId, status); }",
               ),
               (
                   "  armcpu_gic_ready = 1;\n}",
-                  "  armcpu_gic_ready = 1;\n  armcpu_beryl_step = 17;\n}",
+                  "  armcpu_gic_ready = 1;\n  armcpu_beryl_step = 17;\n  beryl_bootstrap_fb_row2 (6, 0xFFFFFFFFU);\n}",
               ),
               (
                   "  armcpu_registered = 1;",
-                  "  armcpu_registered = 1;\n  armcpu_beryl_step = 18;",
+                  "  armcpu_registered = 1;\n  armcpu_beryl_step = 18;\n  beryl_bootstrap_fb_row2 (7, 0xFF00FF88U);",
               ),
           ]
           for old, new in edits:
