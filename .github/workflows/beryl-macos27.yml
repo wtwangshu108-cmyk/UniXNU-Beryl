@@ -146,7 +146,7 @@ jobs:
           edits = [
               (
                   "volatile uint32_t armcpu_registered = 0;",
-                  "volatile uint32_t armcpu_registered = 0;\nvolatile uint32_t armcpu_beryl_step = 0;\nvolatile uint64_t armcpu_beryl_val = 0;\nextern \"C\" void beryl_bootstrap_log(const char *);\nextern \"C\" void beryl_bootstrap_fb_row2(unsigned int, unsigned int);",
+                  "volatile uint32_t armcpu_registered = 0;\nvolatile uint32_t armcpu_beryl_step = 0;\nvolatile uint64_t armcpu_beryl_val = 0;\nextern \"C\" void beryl_bootstrap_log(const char *);\nextern \"C\" void beryl_bootstrap_fb_row2(unsigned int, unsigned int);\nextern \"C\" void beryl_kick_max_cpus_waiters(void);",
               ),
               (
                   "bool ArmCpu::mapGic (void)\n{",
@@ -210,7 +210,7 @@ jobs:
               ),
               (
                   "  armcpu_registered = 1;",
-                  "  armcpu_registered = 1;\n  armcpu_beryl_step = 18;\n  beryl_bootstrap_fb_row2 (7, 0xFF00FF88U);",
+                  "  armcpu_registered = 1;\n  armcpu_beryl_step = 18;\n  beryl_bootstrap_fb_row2 (7, 0xFF00FF88U);\n  beryl_kick_max_cpus_waiters ();",
               ),
           ]
           for old, new in edits:
