@@ -1,0 +1,39 @@
+diff --git a/iokit/Kernel/IOCPU.cpp b/iokit/Kernel/IOCPU.cpp
+--- a/iokit/Kernel/IOCPU.cpp
++++ b/iokit/Kernel/IOCPU.cpp
+@@ -601,20 +601,24 @@
+ 	return initCPUInterruptController(sources, sources);
+ }
+ 
++extern "C" volatile uint32_t armcpu_beryl_step;
+ IOReturn
+ IOCPUInterruptController::initCPUInterruptController(int sources, int cpus)
+ {
+ 	int cnt;
++	armcpu_beryl_step = 0x2201;
+ 
+ 	if (!super::init()) {
+ 		return kIOReturnInvalid;
+ 	}
++	armcpu_beryl_step = 0x2202;
+ 
+ 	numSources = sources;
+ 	numCPUs = cpus;
+ 
+ 	vectors = (IOInterruptVector *)zalloc_permanent(numSources *
+ 	    sizeof(IOInterruptVector), ZALIGN(IOInterruptVector));
++	armcpu_beryl_step = 0x2203;
+ 
+ 	// Allocate a lock for each vector
+ 	for (cnt = 0; cnt < numSources; cnt++) {
+@@ -628,8 +632,10 @@
+ 			return kIOReturnNoResources;
+ 		}
+ 	}
++	armcpu_beryl_step = 0x2204;
+ 
+ 	ml_set_max_cpus(numSources);
++	armcpu_beryl_step = 0x2205;
+ 	return kIOReturnSuccess;
+ }
+ 
