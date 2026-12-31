@@ -1,2 +1,3 @@
 # Beryl MT6991 device patches for xnu-12377.121.6 (macOS 27.3 arm64e).
 beryl-bootlog-personality.patch
+beryl-entry-fb-breadcrumb.patch

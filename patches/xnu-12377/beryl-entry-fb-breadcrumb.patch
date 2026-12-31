@@ -1,0 +1,493 @@
+diff --git a/osfmk/arm64/genassym.c b/osfmk/arm64/genassym.c
+index e80e5f7..d6479de 100644
+--- a/osfmk/arm64/genassym.c
++++ b/osfmk/arm64/genassym.c
+@@ -367,6 +367,8 @@ main(int     argc,
+ 	DECLARE("BA_VIRT_BASE", offsetof(struct boot_args, virtBase));
+ 	DECLARE("BA_PHYS_BASE", offsetof(struct boot_args, physBase));
+ 	DECLARE("BA_MEM_SIZE", offsetof(struct boot_args, memSize));
++	DECLARE("BA_DEVICE_TREE", offsetof(struct boot_args, deviceTreeP));
++	DECLARE("BA_DEVICE_TREE_LENGTH", offsetof(struct boot_args, deviceTreeLength));
+ 	DECLARE("BA_TOP_OF_KERNEL_DATA", offsetof(struct boot_args, topOfKernelData));
+ 	DECLARE("BA_BOOT_FLAGS", offsetof(struct boot_args, bootFlags));
+ 
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 113914a..52f04e4 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -466,10 +466,189 @@ start_cpu:
+ 	.align 2
+ 	.globl EXT(start_first_cpu)
+ LEXT(start_first_cpu)
++		/* Beryl-only diagnostics: x28 is nonzero (0xAEC0F000) only after the
++		 * bounded root compatible="lenovo,beryl" DT check. Preserve x0..x8,
++		 * x18..x26, sp, and lr. Both ramoops and direct FB squares are drawn. */
++		.macro beryl_early_mark stage
++		cbz x28, 995f
++		ldr w16, [x28]
++		movz w17, #0x4244
++		movk w17, #0x4347, lsl #16
++		cmp w16, w17
++		b.ne 995f
++		ldp w16, w17, [x28, #4]
++		cmp w16, w17
++		b.ne 995f
++		movz w27, #0xffec
++		movk w27, #0x1f, lsl #16
++		cmp w16, w27
++		b.hs 995f
++		add x16, x28, x16
++		add x16, x16, #12
++		movz x17, #0x4542
++		movk x17, #0x5952, lsl #16
++		movk x17, #0x583a, lsl #32
++		movk x17, #(0x0a30 + \stage), lsl #48
++		.rept 8
++		strb w17, [x16], #1
++		lsr x17, x17, #8
++		.endr
++		dmb sy
++		ldr w16, [x28, #4]
++		add w16, w16, #8
++		str w16, [x28, #4]
++		str w16, [x28, #8]
++		dsb sy
++995:
++		.endm
++
++		/* Paint a 96x96 solid BGRA block at y=48, x=120+stage*120 directly
++		 * into boot_args.Video.v_baseAddr (mapped Device-nGnRnE in TTBR0
++		 * after MMU enable; written straight to DRAM before MMU enable). */
++		.macro beryl_fb_mark stage, color, ba_reg
++		cbz x28, 989f
++		ldr x16, [\ba_reg, #0x28]
++		cbz x16, 989f
++		ldr x15, [\ba_reg, #0x38]
++		cbz x15, 989f
++		ldr x14, [\ba_reg, #0x40]
++		cmp x14, #2160
++		b.lo 989f
++		ldr x14, [\ba_reg, #0x48]
++		cmp x14, #200
++		b.lo 989f
++		mov x14, #48
++		madd x16, x14, x15, x16
++		mov x14, #(120 + (\stage * 120))
++		add x16, x16, x14, lsl #2
++		movz w17, #(\color & 0xffff)
++		movk w17, #((\color >> 16) & 0xffff), lsl #16
++		mrs x13, sctlr_el1
++		mrs x12, ctr_el0
++		ubfx x12, x12, #16, #4
++		mov x11, #4
++		lsl x12, x11, x12
++		sub x11, x12, #1
++		mov x14, #96
++981:
++		mov x10, #384
++982:
++		subs x10, x10, #4
++		str w17, [x16, x10]
++		b.ne 982b
++		tbnz x13, #0, 984f
++		dsb sy
++		bic x9, x16, x11
++		add x10, x16, #384
++983:
++		dc civac, x9
++		add x9, x9, x12
++		cmp x9, x10
++		b.lo 983b
++984:
++		add x16, x16, x15
++		subs x14, x14, #1
++		b.ne 981b
++		dsb sy
++989:
++		.endm
++
++		mov x28, xzr
++		/* Bounded physical Apple DT guard: root compatible="lenovo,beryl". */
++		ldr x16, [x0, BA_DEVICE_TREE]
++		ldr x15, [x0, BA_VIRT_BASE]
++		subs x16, x16, x15
++		b.lo 991f
++		ldr w17, [x0, BA_DEVICE_TREE_LENGTH]
++		cmp w17, #8
++		b.lo 991f
++		cmp w17, #16, lsl #12
++		b.hi 991f
++		adds x15, x16, x17
++		b.cs 991f
++		ldr x14, [x0, BA_MEM_SIZE]
++		cmp x15, x14
++		b.hi 991f
++		ldr x14, [x0, BA_PHYS_BASE]
++		adds x16, x16, x14
++		b.cs 991f
++		tst x16, #3
++		b.ne 991f
++		adds x17, x16, x17
++		b.cs 991f
++		ldr w13, [x16]
++		cbz w13, 991f
++		cmp w13, #64
++		b.hi 991f
++		add x16, x16, #8
++992:	sub x15, x17, x16
++		cmp x15, #36
++		b.lo 991f
++		ldr w14, [x16, #32]
++		add x14, x14, #3
++		and x14, x14, #0xfffffffffffffffc
++		add x14, x14, #36
++		cmp x14, x15
++		b.hi 991f
++		ldr w12, [x16]
++		movz w15, #0x6f63
++		movk w15, #0x706d, lsl #16
++		cmp w12, w15
++		b.ne 993f
++		ldr w12, [x16, #4]
++		movz w15, #0x7461
++		movk w15, #0x6269, lsl #16
++		cmp w12, w15
++		b.ne 993f
++		ldr w12, [x16, #8]
++		mov w15, #0x656c
++		cmp w12, w15
++		b.ne 993f
++		ldr w12, [x16, #12]
++		ldr w15, [x16, #16]
++		orr w12, w12, w15
++		ldr w15, [x16, #20]
++		orr w12, w12, w15
++		ldr w15, [x16, #24]
++		orr w12, w12, w15
++		ldr w15, [x16, #28]
++		orr w12, w12, w15
++		cbnz w12, 993f
++		ldr w12, [x16, #32]
++		cmp w12, #13
++		b.ne 991f
++		ldr w12, [x16, #36]
++		movz w15, #0x656c
++		movk w15, #0x6f6e, lsl #16
++		cmp w12, w15
++		b.ne 991f
++		ldr w12, [x16, #40]
++		movz w15, #0x6f76
++		movk w15, #0x622c, lsl #16
++		cmp w12, w15
++		b.ne 991f
++		ldr w12, [x16, #44]
++		movz w15, #0x7265
++		movk w15, #0x6c79, lsl #16
++		cmp w12, w15
++		b.ne 991f
++		ldr w12, [x16, #48]
++		cbnz w12, 991f
++		movz x28, #0xf000
++		movk x28, #0xaec0, lsl #16
++		beryl_early_mark 0
++		beryl_fb_mark 0, 0xFFFF0000, x0
++		b 991f
++993:	add x16, x16, x14
++		subs w13, w13, #1
++		b.ne 992b
++991:
+ 
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
++	beryl_early_mark 1
++	beryl_fb_mark 1, 0xFFFF5500, x0
+ 
+ 	mov		x20, x0
+ 	mov		x21, #0
+@@ -478,7 +657,8 @@ LEXT(start_first_cpu)
+ 	adrp	x0, EXT(LowExceptionVectorBase)@page
+ 	add		x0, x0, EXT(LowExceptionVectorBase)@pageoff
+ 	MSR_VBAR_EL1_X0
+-
++	beryl_early_mark 2
++	beryl_fb_mark 2, 0xFFFFAA00, x20
+ 
+ 	// Get the kernel memory parameters from the boot args
+ 	ldr		x22, [x20, BA_VIRT_BASE]			// Get the kernel virt base
+@@ -517,10 +697,12 @@ LEXT(start_first_cpu)
+ 	mov		sp, x0
+ 
+ 	// Load address to the C init routine into link register
+-	adrp	lr, EXT(arm_init)@page
+-	add		lr, lr, EXT(arm_init)@pageoff
++	adrp	lr, Lberyl_arm_init_entry@page
++	add		lr, lr, Lberyl_arm_init_entry@pageoff
+ 	add		lr, lr, x22							// Convert to KVA
+ 	sub		lr, lr, x23
++	beryl_early_mark 3
++	beryl_fb_mark 3, 0xFFFFFF00, x20
+ 
+ 	/*
+ 	 * Set up the bootstrap page tables with a single block entry for the V=P
+@@ -626,6 +808,62 @@ Lbootstrap_tables_exhausted:
+ 	// the early debugger rather than corrupting memory or forging a map.
+ 	b Lbootstrap_tables_exhausted
+ Lbootstrap_tables_ready:
++	/* BERYL_BOOTSTRAP_MAP_BEGIN
++	 * Add Device-nGnRnE PXN/NX L2 blocks in the existing TTBR0 V=P L2 page
++	 * for ramoops (0xAE000000) and the linear FB (0xF8000000..0xFBFFFFFF).
++	 * On 16K pages each L1 entry covers 64 GiB, so 0x92000000, 0xAE000000,
++	 * 0xF8000000, and 0xFA000000 all share L1[0]. Only empty slots are set. */
++	cbz x28, 997f
++#if defined(__ARM_16K_PG__)
++	ldr x16, [x25]
++	and x17, x16, #3
++	cmp x17, #3
++	b.ne 998f
++	and x16, x16, #(ARM_TTE_TABLE_MASK)
++	add x17, x25, #(2 * PGBYTES)
++	cmp x16, x17
++	b.lo 998f
++	add x17, x25, #(BOOTSTRAP_TABLE_BYTES >> 12), lsl #12
++	cmp x16, x17
++	b.hs 998f
++	/* Verify L2 slots 0x57 (0xAE000000), 0x7c (0xF8000000), 0x7d (0xFA000000) are empty. */
++	ldr x9, [x16, #(0x57 * 8)]
++	ldr x10, [x16, #(0x7c * 8)]
++	ldr x11, [x16, #(0x7d * 8)]
++	orr x9, x9, x10
++	orr x9, x9, x11
++	cbnz x9, 998f
++	MOV64 x9, (ARM_TTE_VALID | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
++	movz x10, #0xae00, lsl #16
++	orr x10, x9, x10
++	str x10, [x16, #(0x57 * 8)]
++	movz x10, #0xf800, lsl #16
++	orr x10, x9, x10
++	str x10, [x16, #(0x7c * 8)]
++	movz x10, #0xfa00, lsl #16
++	orr x10, x9, x10
++	str x10, [x16, #(0x7d * 8)]
++	adrp x9, EXT(beryl_bootstrap_console)@page
++	add x9, x9, EXT(beryl_bootstrap_console)@pageoff
++	str x28, [x9]
++	ldr x10, [x20, #0x28]
++	adrp x9, EXT(beryl_bootstrap_fb)@page
++	add x9, x9, EXT(beryl_bootstrap_fb)@pageoff
++	str x10, [x9]
++	ldr x10, [x20, #0x38]
++	adrp x9, EXT(beryl_bootstrap_fb_pitch)@page
++	add x9, x9, EXT(beryl_bootstrap_fb_pitch)@pageoff
++	str x10, [x9]
++	dsb sy
++	b 997f
++#endif
++998:
++	beryl_early_mark (0x4d - 0x30)
++	mov x28, xzr
++997:
++	/* BERYL_BOOTSTRAP_MAP_END */
++	beryl_early_mark 4
++	beryl_fb_mark 4, 0xFFAAFF00, x20
+ 	/* Ensure TTEs are visible */
+ 	dsb		ish
+ 
+@@ -708,6 +946,10 @@ common_start:
+ #endif /* HAS_FEAT_XS */
+ 	msr		MAIR_EL1, x0
+ 	isb
++	cbnz x21, 996f
++	beryl_early_mark 5
++	beryl_fb_mark 5, 0xFF00FF00, x20
++996:
+ 	tlbi	vmalle1
+ 	dsb		ish
+ 
+@@ -754,9 +996,19 @@ common_start:
+ #endif /* HAS_APPLE_PAC */
+ 
+ 	// Enable caches, MMU, ROP and JOP
++	dsb		sy
++	isb
++	cbnz x21, 996f
++	beryl_early_mark 6
++	beryl_fb_mark 6, 0xFF00FFAA, x20
++996:
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+ 	isb		sy
++	cbnz x21, 996f
++	beryl_early_mark 7
++	beryl_fb_mark 7, 0xFF00FFFF, x20
++996:
+ 
+ #if !VMAPPLE
+ 	MOV64	x1, SCTLR_EL1_DEFAULT
+@@ -819,9 +1071,16 @@ common_start:
+ 	mov	lr, x21
+ #endif
+ 
++	beryl_early_mark 8
++	beryl_fb_mark 8, 0xFF0088FF, x20
+ 	// Return to arm_init()
+ 	ret
+ 
++Lberyl_arm_init_entry:
++	beryl_early_mark 9
++	beryl_fb_mark 9, 0xFF0000FF, x0
++	b		EXT(arm_init)
++
+ Ltrampoline:
+ 	// Load VA of the trampoline
+ 	adrp	x0, arm_init_tramp@page
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 6a6abb9..f9e2ff3 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -344,6 +344,10 @@ arm_auxkc_init(void *mh, void *base)
+  *		Function:		Runs on the boot CPU, once, on entry from iBoot.
+  */
+ 
++extern void beryl_bootstrap_log(const char *message);
++extern void beryl_bootstrap_fb_box(unsigned int stage, unsigned int color);
++extern void beryl_bootstrap_log_end(void);
++
+ __startup_func
+ void
+ arm_init(
+@@ -356,9 +360,15 @@ arm_init(
+ 	DTEntry chosen = NULL;
+ 	unsigned int dt_entry_size = 0;
+ 
++	beryl_bootstrap_log("BERYL:C0 arm_init entered\n");
++	beryl_bootstrap_fb_box(10, 0xFF8800FFU);
+ 	arm_slide_rebase_and_sign_image();
++	beryl_bootstrap_log("BERYL:C1 slide/rebase/sign complete\n");
++	beryl_bootstrap_fb_box(11, 0xFFFF00FFU);
+ 
+ 	arm_static_if_init(args);
++	beryl_bootstrap_log("BERYL:C2 static_if complete\n");
++	beryl_bootstrap_fb_box(12, 0xFFFF66CCU);
+ 
+ 	/* If kernel integrity is supported, use a constant copy of the boot args. */
+ 	const_boot_args = *args;
+@@ -377,6 +387,8 @@ arm_init(
+ 
+ 	PE_init_platform(FALSE, args); /* Get platform expert set up */
+ 	boot_progress_init();
++	beryl_bootstrap_log("BERYL:C3 platform expert complete\n");
++	beryl_bootstrap_fb_box(13, 0xFFFFFFFFU);
+ 
+ #if __arm64__
+ 	configure_timer_apple_regs();
+@@ -503,6 +515,8 @@ arm_init(
+ 	timer_call_init();
+ 
+ 	cpu_init();
++	beryl_bootstrap_log("BERYL:C8 cpu_init complete\n");
++	beryl_bootstrap_fb_box(14, 0xFF00AA00U);
+ 
+ 	processor_bootstrap();
+ 
+@@ -570,6 +584,9 @@ arm_init(
+ 	gDramSize = *dram_size;
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
++	beryl_bootstrap_log("BERYL:C9 entering arm_vm_init; bootstrap sink ending\n");
++	beryl_bootstrap_fb_box(15, 0xFFFFFF88U);
++	beryl_bootstrap_log_end();
+ 	boot_progress_stage("arm_vm_init enter");
+ 	arm_vm_init(xmaxmem, args);
+ 	boot_progress_stage("arm_vm_init returned");
+diff --git a/osfmk/conf/files.arm64 b/osfmk/conf/files.arm64
+index 878b515..d82b796 100644
+--- a/osfmk/conf/files.arm64
++++ b/osfmk/conf/files.arm64
+@@ -63,6 +63,7 @@ osfmk/arm64/gxf_exceptions.s	optional nos_arm_asm
+ osfmk/arm64/lowmem_vectors.c	standard
+ osfmk/arm64/sleh.c			standard
+ osfmk/arm64/start.s	optional nos_arm_asm config_pmap_ppl
++osfmk/arm64/beryl_bootstrap_log.c standard
+ osfmk/arm64/pinst.s	optional nos_arm_asm
+ osfmk/arm64/cswitch.s	optional nos_arm_asm
+ osfmk/arm/machine_cpuid.c	standard
+diff --git a/osfmk/arm64/beryl_bootstrap_log.c b/osfmk/arm64/beryl_bootstrap_log.c
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/osfmk/arm64/beryl_bootstrap_log.c
+@@ -0,0 +1,73 @@
++/*
++ * Beryl bootstrap-only persistent ramoops + direct linear FB milestone sink.
++ * start.s publishes these globals only after mapping the Device-nGnRnE blocks
++ * into TTBR0. arm_init disables this sink before arm_vm_init discards TTBR0.
++ */
++extern volatile unsigned long beryl_bootstrap_console;
++extern volatile unsigned long beryl_bootstrap_fb;
++extern volatile unsigned long beryl_bootstrap_fb_pitch;
++volatile unsigned long beryl_bootstrap_console;
++volatile unsigned long beryl_bootstrap_fb;
++volatile unsigned long beryl_bootstrap_fb_pitch;
++
++void beryl_bootstrap_log(const char *message);
++void beryl_bootstrap_fb_box(unsigned int stage, unsigned int color);
++void beryl_bootstrap_log_end(void);
++
++void
++beryl_bootstrap_log(const char *message)
++{
++	const unsigned long base = beryl_bootstrap_console;
++	if (!base) {
++		return;
++	}
++	volatile unsigned int *header = (volatile unsigned int *)base;
++	const unsigned int start = header[1];
++	if (header[0] != 0x43474244U || start != header[2] ||
++	    start > 0x200000U - 12U) {
++		return;
++	}
++	const volatile unsigned char *text = (const volatile unsigned char *)message;
++	unsigned int length = 0;
++	while (length < 192U && text[length]) {
++		length++;
++	}
++	if (length == 192U || length > 0x200000U - 12U - start) {
++		return;
++	}
++	volatile unsigned char *data = (volatile unsigned char *)(base + 12U + start);
++	for (unsigned int index = 0; index < length; index++) {
++		data[index] = text[index];
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++	header[1] = start + length;
++	header[2] = start + length;
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++void
++beryl_bootstrap_fb_box(unsigned int stage, unsigned int color)
++{
++	const unsigned long fb = beryl_bootstrap_fb;
++	const unsigned long pitch = beryl_bootstrap_fb_pitch;
++	if (!fb || !pitch || stage >= 16U) {
++		return;
++	}
++	const unsigned long x0 = 120UL + (unsigned long)stage * 120UL;
++	for (unsigned long y = 48UL; y < 144UL; y++) {
++		volatile unsigned int *row = (volatile unsigned int *)(fb + y * pitch + x0 * 4UL);
++		for (unsigned long x = 0; x < 96UL; x++) {
++			row[x] = color;
++		}
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
++void
++beryl_bootstrap_log_end(void)
++{
++	beryl_bootstrap_console = 0;
++	beryl_bootstrap_fb = 0;
++	beryl_bootstrap_fb_pitch = 0;
++	__asm__ volatile("dsb sy" ::: "memory");
++}

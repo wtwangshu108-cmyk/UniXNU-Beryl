@@ -88,6 +88,8 @@ jobs:
             UniXNU/out/beryl/macos-27.3-26C5035r/beryl_macos/tree/.cache
             UniXNU/out/beryl/macos-27.3-26C5035r/beryl_macos/tree/build/xnu
           key: beryl-macos27-xnu-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('UniXNU-Beryl/configs/beryl_macos_defconfig', 'UniXNU-Beryl/board.toml', 'UniXNU-Beryl/patches/xnu-12377/**', 'UniXNU-Beryl/drivers/**') }}
+          restore-keys: |
+            beryl-macos27-xnu-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Configure and fetch macOS 27.3 source tree
         shell: bash
