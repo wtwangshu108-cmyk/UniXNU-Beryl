@@ -220,7 +220,7 @@ def main():
         ])
     dram_base = memory[0][0]
     chosen = apple_node("chosen", [
-        ("random-seed", secrets.token_bytes(64)),
+        ("random-seed", secrets.token_bytes(256)),
         ("osenvironment", b"main\0"),
         ("dram-base", struct.pack("<Q", dram_base)),
         ("dram-size", struct.pack("<Q", args.dram_size)),

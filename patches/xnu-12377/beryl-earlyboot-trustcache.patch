@@ -1,0 +1,32 @@
+diff --git a/bsd/kern/kern_trustcache.c b/bsd/kern/kern_trustcache.c
+index 4b1e8a9..9a6ca70 100644
+--- a/bsd/kern/kern_trustcache.c
++++ b/bsd/kern/kern_trustcache.c
+@@ -579,6 +579,17 @@ trust_cache_runtime_init(void)
+ 	allow_legacy_caches = true;
+ #endif
+ 
++	/* Initialize the read-write lock before any earlyboot skip. */
++	lck_rw_init(&trust_cache_rt_lock, &trust_cache_lck_grp, 0);
++
++	/* Stage B1 standalone kernel bring-up has no prelinked Image4/AMFI kexts. */
++	unsigned int beryl_earlyboot = 0;
++	if ((img4if == NULL || amfi == NULL) &&
++	    PE_parse_boot_argn("beryl-earlyboot", &beryl_earlyboot, sizeof(beryl_earlyboot)) &&
++	    beryl_earlyboot == 1) {
++		return;
++	}
++
+ 	/* Image4 interface needs to be available */
+ 	if (img4if == NULL) {
+ 		panic("image4 interface not available");
+@@ -598,9 +609,6 @@ trust_cache_runtime_init(void)
+ 		allow_engineering_caches,
+ 		allow_legacy_caches,
+ 		IMG4_RUNTIME_DEFAULT);
+-
+-	/* Initialize the read-write lock */
+-	lck_rw_init(&trust_cache_rt_lock, &trust_cache_lck_grp, 0);
+ }
+ 
+ static kern_return_t

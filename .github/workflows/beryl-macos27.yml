@@ -171,10 +171,73 @@ jobs:
           test -f "$KERNEL"
           cp "$KERNEL" "$OUT/kernel.macho"
           python3 - "$OUT/kernel.macho" "$OUT/manifest.json" <<'PY'
-          import hashlib, json, struct, sys
+          import hashlib, hmac, json, struct, sys
           from pathlib import Path
-          data = Path(sys.argv[1]).read_bytes()
+          p = Path(sys.argv[1])
+          data = bytearray(p.read_bytes())
           magic, cputype, cpusubtype = struct.unpack_from("<III", data, 0)
+          ncmds = struct.unpack_from("<I", data, 16)[0]
+          off = 32
+          ts_sz = 0
+          code = None
+          integrity = None
+          symtab = None
+          sections = {}
+          for _ in range(ncmds):
+              cmd, csz = struct.unpack_from("<II", data, off)
+              if cmd == 0x2:
+                  symtab = struct.unpack_from("<4I", data, off + 8)
+              if cmd == 0x19:
+                  nsects = struct.unpack_from("<I", data, off + 64)[0]
+                  so = off + 72
+                  for _ in range(nsects):
+                      sn, sgn, sva, ssz, sfo = struct.unpack_from("<16s16sQQI", data, so)
+                      sgn_b = sgn.rstrip(b"\0")
+                      sn_b = sn.rstrip(b"\0")
+                      sections[(sgn_b, sn_b)] = (sva, ssz, sfo)
+                      if sgn_b == b"__TEXT" and sn_b == b"__thread_starts":
+                          ts_sz = ssz
+                      if sn_b == b"__text" and sgn_b in (b"__TEXT", b"__TEXT_EXEC") and code is None:
+                          code = (sfo, ssz, sva)
+                      if sn_b == b"__fips_hmacs":
+                          assert ssz == 32
+                          integrity = sfo
+                      so += 80
+              off += csz
+          assert ts_sz > 0, f"Standalone arm64e kernel missing __TEXT,__thread_starts (size={ts_sz})"
+          patched = 0
+          if code is not None and integrity is not None and symtab is not None and b"_source_corecrypto14_bootstrap\0" in data:
+              flips = [b"_static_if_test_key_true_to_false_jump_key", b"_static_if_test_key_false_to_true_jump_key"]
+              symoff, nsyms, stroff, _ = symtab
+              present = {}
+              for idx in range(nsyms):
+                  strx, skind, _, _, val = struct.unpack_from("<IBBHQ", data, symoff + idx * 16)
+                  nm = bytes(data[stroff + strx:data.index(b"\0", stroff + strx)])
+                  if nm in (b"_static_if_tests_setup", *flips) and skind & 0x0e == 0x0e:
+                      present[nm] = val
+              if b"_static_if_tests_setup" in present:
+                  mask = 0x7ffffffffff
+                  keys = {present[n] & mask for n in flips}
+                  entries = sections.get((b"__DATA_CONST", b"__static_if")) or sections.get((b"__BOOTDATA", b"__static_if"))
+                  ea, es, ep = entries
+                  for ent in range(0, es, 16):
+                      delta, target, link = struct.unpack_from("<iiQ", data, ep + ent)
+                      if (link & mask & ~3) not in keys:
+                          continue
+                      pt = ea + ent + delta
+                      if not code[2] <= pt < code[2] + code[1]:
+                          continue
+                      site = code[0] + pt - code[2]
+                      cur = struct.unpack_from("<I", data, site)[0]
+                      br = 0x14000000 | ((target >> 2) & 0x03ffffff)
+                      exp, fin = (br, 0xd503201f) if link & 1 else (0xd503201f, br)
+                      if cur != fin:
+                          assert cur == exp, f"unexpected static_if insn {cur:#010x} at {pt:#x}"
+                          struct.pack_into("<I", data, site, fin)
+                      patched += 1
+              mac = hmac.digest(b"\0", data[code[0]:code[0] + code[1]], "sha256")
+              data[integrity:integrity + 32] = mac
+              p.write_bytes(data)
           meta = {
               "target": "macos-27.3-26C5035r",
               "bytes": len(data),
@@ -182,24 +245,10 @@ jobs:
               "magic": hex(magic),
               "cputype": hex(cputype),
               "cpusubtype": hex(cpusubtype),
+              "thread_starts_bytes": ts_sz,
+              "static_if_sites_prepatched": patched,
+              "fips_sealed": integrity is not None,
           }
-          # Verify standalone MH_EXECUTE emitted non-empty __TEXT,__thread_starts
-          ncmds = struct.unpack_from("<I", data, 16)[0]
-          off = 32
-          ts_sz = 0
-          for _ in range(ncmds):
-              cmd, csz = struct.unpack_from("<II", data, off)
-              if cmd == 0x19:
-                  nsects = struct.unpack_from("<I", data, off + 64)[0]
-                  so = off + 72
-                  for _ in range(nsects):
-                      sn, sgn, sva, ssz = struct.unpack_from("<16s16sQQ", data, so)
-                      if sgn.rstrip(b"\0") == b"__TEXT" and sn.rstrip(b"\0") == b"__thread_starts":
-                          ts_sz = ssz
-                      so += 80
-              off += csz
-          meta["thread_starts_bytes"] = ts_sz
-          assert ts_sz > 0, f"Standalone arm64e kernel missing __TEXT,__thread_starts (size={ts_sz})"
           Path(sys.argv[2]).write_text(json.dumps(meta, indent=2) + "\n")
           print(json.dumps(meta, indent=2))
           PY

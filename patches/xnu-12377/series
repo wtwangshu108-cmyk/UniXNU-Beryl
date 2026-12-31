@@ -2,3 +2,4 @@
 beryl-bootlog-personality.patch
 beryl-entry-fb-breadcrumb.patch
 beryl-vm-fb-breadcrumb.patch
+beryl-earlyboot-trustcache.patch

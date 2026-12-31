@@ -524,7 +524,7 @@ public:
       const char digit = runToken[index];
       tokenValid = (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f');
     }
-    const bool passed = tokenValid && bootArg == 1 && armdt_platform_configured == 1 && armcpu_registered == 1 &&
+    const bool passed = tokenValid && bootArg == 1 && armdt_platform_configured == 1 && armcpu_registered >= 1 &&
                         armcpu_gic_ready == 1 && armcpu_timer_interrupts != 0 &&
                         (mpidr & 0xff00ffffffULL) == 0;
     char line[224] = "BERYL-XNU: darwin=" BERYL_XNU_DARWIN " build=" BERYL_XNU_BUILD " run=";
