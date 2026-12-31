@@ -107,7 +107,15 @@ jobs:
           set -euo pipefail
           cd UniXNU
           SOC_DIR="$GITHUB_WORKSPACE/UniXNU-Beryl/soc/mt6991"
-          ./unixnu build kernel -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" -j "$JOBS"
+          ./unixnu build kernel -D "$GITHUB_WORKSPACE/UniXNU-Beryl" --local-module "mt6991=$SOC_DIR" -j "$JOBS" > "$RUNNER_TEMP/unixnu-build.log" 2>&1 || true
+          cat "$RUNNER_TEMP/unixnu-build.log"
+          KLOG=$(find "$UNIXNU_OUT" -path '*/logs/kernel.log' -print -quit)
+          KERNEL=$(find "$UNIXNU_OUT" -path '*/build/xnu/*' -name 'mach.development.bcm2837.unstripped.noctf' -print -quit)
+          if [[ -z "$KERNEL" || ! -f "$KERNEL" || -z "$KLOG" ]] || ! grep -q 'built kernel at ' "$KLOG"; then
+            echo "::error::XNU 12377 kernel binary did not finish linking"
+            exit 1
+          fi
+          echo "Stage B1 standalone kernel ready (prelink skipped until Stage B3): $KERNEL"
 
       - name: Show build diagnostics on failure
         if: failure()
