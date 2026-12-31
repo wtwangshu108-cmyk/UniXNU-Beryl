@@ -1,0 +1,576 @@
+diff --git a/osfmk/arm64/beryl_bootstrap_log.c b/osfmk/arm64/beryl_bootstrap_log.c
+index 155e287..bf34cf7 100644
+--- a/osfmk/arm64/beryl_bootstrap_log.c
++++ b/osfmk/arm64/beryl_bootstrap_log.c
+@@ -1,7 +1,7 @@
+ /*
+- * Beryl bootstrap-only persistent ramoops + direct linear FB milestone sink.
+- * start.s publishes these globals only after mapping the Device-nGnRnE blocks
+- * into TTBR0. arm_init disables this sink before arm_vm_init discards TTBR0.
++ * Beryl early persistent ramoops + direct linear FB milestone & panic console.
++ * TTBR0 maps 0xAE000000 / 0xF8000000 before arm_vm_init; arm_vm_init switches
++ * to checked TTBR1 L2 blocks (or leaves 0 if unavailable) before dropping TTBR0.
+  */
+ extern volatile unsigned long beryl_bootstrap_console;
+ extern volatile unsigned long beryl_bootstrap_fb;
+@@ -11,21 +11,124 @@ volatile unsigned long beryl_bootstrap_fb;
+ volatile unsigned long beryl_bootstrap_fb_pitch;
+ 
+ void beryl_bootstrap_log(const char *message);
++void beryl_bootstrap_value(const char *label, unsigned long value);
+ void beryl_bootstrap_fb_box(unsigned int stage, unsigned int color);
++void beryl_bootstrap_fb_row2(unsigned int stage, unsigned int color);
++void beryl_bootstrap_fb_panic(const char *fmt, unsigned long esr, unsigned long far, unsigned long elr, unsigned long caller);
+ void beryl_bootstrap_log_end(void);
+ 
++static const unsigned char kBerylFont8x8[95][8] = {
++    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, // ' '
++    {0x18,0x3C,0x3C,0x18,0x18,0x00,0x18,0x00}, // '!'
++    {0x36,0x36,0x00,0x00,0x00,0x00,0x00,0x00}, // '"'
++    {0x36,0x36,0x7F,0x36,0x7F,0x36,0x36,0x00}, // '#'
++    {0x0C,0x3E,0x03,0x1E,0x30,0x1F,0x0C,0x00}, // '$'
++    {0x00,0x63,0x33,0x18,0x0C,0x66,0x63,0x00}, // '%'
++    {0x1C,0x36,0x1C,0x6E,0x3B,0x33,0x6E,0x00}, // '&'
++    {0x06,0x06,0x03,0x00,0x00,0x00,0x00,0x00}, // '\''
++    {0x18,0x0C,0x06,0x06,0x06,0x0C,0x18,0x00}, // '('
++    {0x06,0x0C,0x18,0x18,0x18,0x0C,0x06,0x00}, // ')'
++    {0x00,0x66,0x3C,0xFF,0x3C,0x66,0x00,0x00}, // '*'
++    {0x00,0x0C,0x0C,0x3F,0x0C,0x0C,0x00,0x00}, // '+'
++    {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C,0x06}, // ','
++    {0x00,0x00,0x00,0x3F,0x00,0x00,0x00,0x00}, // '-'
++    {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C,0x00}, // '.'
++    {0x60,0x30,0x18,0x0C,0x06,0x03,0x01,0x00}, // '/'
++    {0x3E,0x63,0x73,0x7B,0x6F,0x67,0x3E,0x00}, // '0'
++    {0x0C,0x0E,0x0C,0x0C,0x0C,0x0C,0x3F,0x00}, // '1'
++    {0x1E,0x33,0x30,0x1C,0x06,0x33,0x3F,0x00}, // '2'
++    {0x1E,0x33,0x30,0x1C,0x30,0x33,0x1E,0x00}, // '3'
++    {0x38,0x3C,0x36,0x33,0x7F,0x30,0x78,0x00}, // '4'
++    {0x3F,0x03,0x1F,0x30,0x30,0x33,0x1E,0x00}, // '5'
++    {0x1C,0x06,0x03,0x1F,0x33,0x33,0x1E,0x00}, // '6'
++    {0x3F,0x33,0x30,0x18,0x0C,0x0C,0x0C,0x00}, // '7'
++    {0x1E,0x33,0x33,0x1E,0x33,0x33,0x1E,0x00}, // '8'
++    {0x1E,0x33,0x33,0x3E,0x30,0x18,0x0E,0x00}, // '9'
++    {0x00,0x0C,0x0C,0x00,0x00,0x0C,0x0C,0x00}, // ':'
++    {0x00,0x0C,0x0C,0x00,0x00,0x0C,0x0C,0x06}, // ';'
++    {0x18,0x0C,0x06,0x03,0x06,0x0C,0x18,0x00}, // '<'
++    {0x00,0x00,0x3F,0x00,0x00,0x3F,0x00,0x00}, // '='
++    {0x06,0x0C,0x18,0x30,0x18,0x0C,0x06,0x00}, // '>'
++    {0x1E,0x33,0x30,0x18,0x0C,0x00,0x0C,0x00}, // '?'
++    {0x3E,0x63,0x7B,0x7B,0x7B,0x03,0x1E,0x00}, // '@'
++    {0x0C,0x1E,0x33,0x33,0x3F,0x33,0x33,0x00}, // 'A'
++    {0x3F,0x66,0x66,0x3E,0x66,0x66,0x3F,0x00}, // 'B'
++    {0x3C,0x66,0x03,0x03,0x03,0x66,0x3C,0x00}, // 'C'
++    {0x1F,0x36,0x66,0x66,0x66,0x36,0x1F,0x00}, // 'D'
++    {0x7F,0x46,0x16,0x1E,0x16,0x46,0x7F,0x00}, // 'E'
++    {0x7F,0x46,0x16,0x1E,0x16,0x06,0x0F,0x00}, // 'F'
++    {0x3C,0x66,0x03,0x03,0x73,0x66,0x7C,0x00}, // 'G'
++    {0x33,0x33,0x33,0x3F,0x33,0x33,0x33,0x00}, // 'H'
++    {0x1E,0x0C,0x0C,0x0C,0x0C,0x0C,0x1E,0x00}, // 'I'
++    {0x78,0x30,0x30,0x30,0x33,0x33,0x1E,0x00}, // 'J'
++    {0x67,0x66,0x36,0x1E,0x36,0x66,0x67,0x00}, // 'K'
++    {0x0F,0x06,0x06,0x06,0x46,0x66,0x7F,0x00}, // 'L'
++    {0x63,0x77,0x7F,0x7F,0x6B,0x63,0x63,0x00}, // 'M'
++    {0x63,0x67,0x6F,0x7B,0x73,0x63,0x63,0x00}, // 'N'
++    {0x1C,0x36,0x63,0x63,0x63,0x36,0x1C,0x00}, // 'O'
++    {0x3F,0x66,0x66,0x3E,0x06,0x06,0x0F,0x00}, // 'P'
++    {0x1E,0x33,0x33,0x33,0x3B,0x1E,0x38,0x00}, // 'Q'
++    {0x3F,0x66,0x66,0x3E,0x36,0x66,0x67,0x00}, // 'R'
++    {0x1E,0x33,0x07,0x0E,0x38,0x33,0x1E,0x00}, // 'S'
++    {0x3F,0x2D,0x0C,0x0C,0x0C,0x0C,0x1E,0x00}, // 'T'
++    {0x33,0x33,0x33,0x33,0x33,0x33,0x3F,0x00}, // 'U'
++    {0x33,0x33,0x33,0x33,0x33,0x1E,0x0C,0x00}, // 'V'
++    {0x63,0x63,0x63,0x6B,0x7F,0x77,0x63,0x00}, // 'W'
++    {0x63,0x63,0x36,0x1C,0x1C,0x36,0x63,0x00}, // 'X'
++    {0x33,0x33,0x33,0x1E,0x0C,0x0C,0x1E,0x00}, // 'Y'
++    {0x7F,0x63,0x31,0x18,0x4C,0x66,0x7F,0x00}, // 'Z'
++    {0x1E,0x06,0x06,0x06,0x06,0x06,0x1E,0x00}, // '['
++    {0x03,0x06,0x0C,0x18,0x30,0x60,0x40,0x00}, // '\\'
++    {0x1E,0x18,0x18,0x18,0x18,0x18,0x1E,0x00}, // ']'
++    {0x08,0x1C,0x36,0x63,0x00,0x00,0x00,0x00}, // '^'
++    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFF}, // '_'
++    {0x0C,0x0C,0x18,0x00,0x00,0x00,0x00,0x00}, // '`'
++    {0x00,0x00,0x1E,0x30,0x3E,0x33,0x6E,0x00}, // 'a'
++    {0x07,0x06,0x06,0x3E,0x66,0x66,0x3B,0x00}, // 'b'
++    {0x00,0x00,0x1E,0x33,0x03,0x33,0x1E,0x00}, // 'c'
++    {0x38,0x30,0x30,0x3E,0x33,0x33,0x6E,0x00}, // 'd'
++    {0x00,0x00,0x1E,0x33,0x3F,0x03,0x1E,0x00}, // 'e'
++    {0x1C,0x36,0x06,0x0F,0x06,0x06,0x0F,0x00}, // 'f'
++    {0x00,0x00,0x6E,0x33,0x33,0x3E,0x30,0x1F}, // 'g'
++    {0x07,0x06,0x36,0x6E,0x66,0x66,0x67,0x00}, // 'h'
++    {0x0C,0x00,0x0E,0x0C,0x0C,0x0C,0x1E,0x00}, // 'i'
++    {0x30,0x00,0x30,0x30,0x30,0x33,0x33,0x1E}, // 'j'
++    {0x07,0x06,0x66,0x36,0x1E,0x36,0x67,0x00}, // 'k'
++    {0x0E,0x0C,0x0C,0x0C,0x0C,0x0C,0x1E,0x00}, // 'l'
++    {0x00,0x00,0x33,0x7F,0x7F,0x6B,0x63,0x00}, // 'm'
++    {0x00,0x00,0x1F,0x33,0x33,0x33,0x33,0x00}, // 'n'
++    {0x00,0x00,0x1E,0x33,0x33,0x33,0x1E,0x00}, // 'o'
++    {0x00,0x00,0x3B,0x66,0x66,0x3E,0x06,0x0F}, // 'p'
++    {0x00,0x00,0x6E,0x33,0x33,0x3E,0x30,0x78}, // 'q'
++    {0x00,0x00,0x3B,0x6E,0x66,0x06,0x0F,0x00}, // 'r'
++    {0x00,0x00,0x3E,0x03,0x1E,0x30,0x1F,0x00}, // 's'
++    {0x08,0x0C,0x3E,0x0C,0x0C,0x2C,0x18,0x00}, // 't'
++    {0x00,0x00,0x33,0x33,0x33,0x33,0x6E,0x00}, // 'u'
++    {0x00,0x00,0x33,0x33,0x33,0x1E,0x0C,0x00}, // 'v'
++    {0x00,0x00,0x63,0x6B,0x7F,0x7F,0x36,0x00}, // 'w'
++    {0x00,0x00,0x63,0x36,0x1C,0x36,0x63,0x00}, // 'x'
++    {0x00,0x00,0x33,0x33,0x33,0x3E,0x30,0x1F}, // 'y'
++    {0x00,0x00,0x3F,0x19,0x0C,0x26,0x3F,0x00}, // 'z'
++    {0x38,0x0C,0x0C,0x07,0x0C,0x0C,0x38,0x00}, // '{'
++    {0x18,0x18,0x18,0x00,0x18,0x18,0x18,0x00}, // '|'
++    {0x07,0x0C,0x0C,0x38,0x0C,0x0C,0x07,0x00}, // '}'
++    {0x6E,0x3B,0x00,0x00,0x00,0x00,0x00,0x00}, // '~'
++};
++
+ void
+ beryl_bootstrap_log(const char *message)
+ {
++	unsigned long daif;
++	__asm__ volatile("mrs %0, daif\n\tmsr daifset, #3" : "=r" (daif) :: "memory");
+ 	const unsigned long base = beryl_bootstrap_console;
+ 	if (!base) {
+-		return;
++		goto out;
+ 	}
+ 	volatile unsigned int *header = (volatile unsigned int *)base;
+ 	const unsigned int start = header[1];
+ 	if (header[0] != 0x43474244U || start != header[2] ||
+ 	    start > 0x200000U - 12U) {
+-		return;
++		goto out;
+ 	}
+ 	const volatile unsigned char *text = (const volatile unsigned char *)message;
+ 	unsigned int length = 0;
+@@ -33,7 +136,7 @@ beryl_bootstrap_log(const char *message)
+ 		length++;
+ 	}
+ 	if (length == 192U || length > 0x200000U - 12U - start) {
+-		return;
++		goto out;
+ 	}
+ 	volatile unsigned char *data = (volatile unsigned char *)(base + 12U + start);
+ 	for (unsigned int index = 0; index < length; index++) {
+@@ -43,10 +146,42 @@ beryl_bootstrap_log(const char *message)
+ 	header[1] = start + length;
+ 	header[2] = start + length;
+ 	__asm__ volatile("dsb sy" ::: "memory");
++out:
++	__asm__ volatile("msr daif, %0" :: "r" (daif) : "memory");
+ }
+ 
+ void
+-beryl_bootstrap_fb_box(unsigned int stage, unsigned int color)
++beryl_bootstrap_value(const char *label, unsigned long value)
++{
++	if (!beryl_bootstrap_console) {
++		return;
++	}
++	char line[192];
++	const char prefix[] = "BERY:E ";
++	for (unsigned int i = 0; i < 7; i++) {
++		line[i] = prefix[i];
++	}
++	unsigned int at = 7, i = 0;
++	while (at < sizeof(line) - 21 && label[i]) {
++		line[at++] = label[i++];
++	}
++	if (label[i]) {
++		return;
++	}
++	line[at++] = '=';
++	line[at++] = '0';
++	line[at++] = 'x';
++	for (int s = 60; s >= 0; s -= 4) {
++		unsigned int d = (unsigned int)((value >> s) & 15UL);
++		line[at++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
++	}
++	line[at++] = '\n';
++	line[at] = 0;
++	beryl_bootstrap_log(line);
++}
++
++static void
++beryl_draw_box(unsigned long y0, unsigned int stage, unsigned int color)
+ {
+ 	const unsigned long fb = beryl_bootstrap_fb;
+ 	const unsigned long pitch = beryl_bootstrap_fb_pitch;
+@@ -54,7 +189,7 @@ beryl_bootstrap_fb_box(unsigned int stage, unsigned int color)
+ 		return;
+ 	}
+ 	const unsigned long x0 = 120UL + (unsigned long)stage * 120UL;
+-	for (unsigned long y = 48UL; y < 144UL; y++) {
++	for (unsigned long y = y0; y < y0 + 96UL; y++) {
+ 		volatile unsigned int *row = (volatile unsigned int *)(fb + y * pitch + x0 * 4UL);
+ 		for (unsigned long x = 0; x < 96UL; x++) {
+ 			row[x] = color;
+@@ -63,11 +198,96 @@ beryl_bootstrap_fb_box(unsigned int stage, unsigned int color)
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ 
++void
++beryl_bootstrap_fb_box(unsigned int stage, unsigned int color)
++{
++	beryl_draw_box(48UL, stage, color);
++}
++
++void
++beryl_bootstrap_fb_row2(unsigned int stage, unsigned int color)
++{
++	beryl_draw_box(168UL, stage, color);
++}
++
++static void
++beryl_fb_glyph(unsigned long fb, unsigned long pitch, unsigned long x0, unsigned long y0, char ch, unsigned int fg, unsigned int bg)
++{
++	const unsigned int idx = (ch >= 0x20 && ch <= 0x7E) ? (unsigned int)(ch - 0x20) : 0U;
++	for (unsigned int gy = 0; gy < 8U; gy++) {
++		const unsigned char bits = kBerylFont8x8[idx][gy];
++		for (unsigned int sy = 0; sy < 4U; sy++) {
++			volatile unsigned int *row = (volatile unsigned int *)(fb + (y0 + gy * 4U + sy) * pitch + x0 * 4UL);
++			for (unsigned int gx = 0; gx < 8U; gx++) {
++				const unsigned int c = (bits & (1U << gx)) ? fg : bg;
++				row[gx * 3U] = c;
++				row[gx * 3U + 1U] = c;
++				row[gx * 3U + 2U] = c;
++			}
++		}
++	}
++}
++
++static unsigned int
++beryl_append_hex(char *buf, unsigned int at, unsigned int cap, const char *label, unsigned long v)
++{
++	while (*label && at + 1 < cap) {
++		buf[at++] = *label++;
++	}
++	for (int s = 60; s >= 0 && at + 1 < cap; s -= 4) {
++		unsigned int d = (unsigned int)((v >> s) & 15UL);
++		buf[at++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
++	}
++	return at;
++}
++
++void
++beryl_bootstrap_fb_panic(const char *fmt, unsigned long esr, unsigned long far, unsigned long elr, unsigned long caller)
++{
++	const unsigned long fb = beryl_bootstrap_fb;
++	const unsigned long pitch = beryl_bootstrap_fb_pitch;
++	if (!fb || !pitch) {
++		return;
++	}
++	for (unsigned long y = 288UL; y < 408UL; y++) {
++		volatile unsigned int *row = (volatile unsigned int *)(fb + y * pitch + 64UL * 4UL);
++		for (unsigned long x = 0; x < 3600UL; x++) {
++			row[x] = 0xFFBB0000U;
++		}
++	}
++	char line1[148] = "PANIC: ";
++	unsigned int n = 7;
++	if ((unsigned long)fmt >= 0xFFFFFF8000000000UL) {
++		while (n < 140 && fmt[n - 7] && fmt[n - 7] != '\n') {
++			char c = fmt[n - 7];
++			line1[n++] = (c >= 0x20 && c <= 0x7E) ? c : ' ';
++		}
++	}
++	line1[n] = 0;
++	for (unsigned int i = 0; line1[i] && i < 145; i++) {
++		beryl_fb_glyph(fb, pitch, 80UL + (unsigned long)i * 24UL, 300UL, line1[i], 0xFFFFFFFFU, 0xFFBB0000U);
++	}
++	char line2[148];
++	unsigned int m = 0;
++	m = beryl_append_hex(line2, m, sizeof(line2), "ELR=0x", elr);
++	m = beryl_append_hex(line2, m, sizeof(line2), " ESR=0x", esr);
++	m = beryl_append_hex(line2, m, sizeof(line2), " FAR=0x", far);
++	m = beryl_append_hex(line2, m, sizeof(line2), " CLR=0x", caller);
++	line2[m] = 0;
++	for (unsigned int i = 0; line2[i] && i < 145; i++) {
++		beryl_fb_glyph(fb, pitch, 80UL + (unsigned long)i * 24UL, 352UL, line2[i], 0xFFFFFF00U, 0xFFBB0000U);
++	}
++	__asm__ volatile("dsb sy" ::: "memory");
++}
++
+ void
+ beryl_bootstrap_log_end(void)
+ {
++	unsigned long daif;
++	__asm__ volatile("mrs %0, daif\n\tmsr daifset, #3" : "=r" (daif) :: "memory");
+ 	beryl_bootstrap_console = 0;
+ 	beryl_bootstrap_fb = 0;
+ 	beryl_bootstrap_fb_pitch = 0;
+ 	__asm__ volatile("dsb sy" ::: "memory");
++	__asm__ volatile("msr daif, %0" :: "r" (daif) : "memory");
+ }
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index f9e2ff3..077e9bd 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -346,6 +346,7 @@ arm_auxkc_init(void *mh, void *base)
+ 
+ extern void beryl_bootstrap_log(const char *message);
+ extern void beryl_bootstrap_fb_box(unsigned int stage, unsigned int color);
++extern void beryl_bootstrap_fb_row2(unsigned int stage, unsigned int color);
+ extern void beryl_bootstrap_log_end(void);
+ 
+ __startup_func
+@@ -584,11 +585,12 @@ arm_init(
+ 	gDramSize = *dram_size;
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
+-	beryl_bootstrap_log("BERYL:C9 entering arm_vm_init; bootstrap sink ending\n");
++	beryl_bootstrap_log("BERYL:C9 entering arm_vm_init\n");
+ 	beryl_bootstrap_fb_box(15, 0xFFFFFF88U);
+-	beryl_bootstrap_log_end();
+ 	boot_progress_stage("arm_vm_init enter");
+ 	arm_vm_init(xmaxmem, args);
++	beryl_bootstrap_log("BERYL:CA arm_vm_init returned\n");
++	beryl_bootstrap_fb_row2(8, 0xFF0088FFU);
+ 	boot_progress_stage("arm_vm_init returned");
+ 
+ 	if (debug_boot_arg) {
+@@ -604,6 +606,8 @@ arm_init(
+ 	/* Setup debugging output. */
+ 	const unsigned int serial_exists = serial_init();
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
++	beryl_bootstrap_log("BERYL:CD kprintf startup complete\n");
++	beryl_bootstrap_fb_row2(9, 0xFF0000FFU);
+ 	kprintf("kprintf initialized\n");
+ 
+ 	serialmode = 0;
+@@ -658,6 +662,8 @@ arm_init(
+ 	cpu_machine_idle_init(TRUE);
+ 
+ 	PE_init_platform(TRUE, &BootCpuData);
++	beryl_bootstrap_log("BERYL:CF platform init TRUE returned\n");
++	beryl_bootstrap_fb_row2(10, 0xFF8800FFU);
+ 
+ 	/* Initialize the debug infrastructure system-wide and on the local core. */
+ 	pe_arm_debug_init_early(&BootCpuData);
+@@ -677,6 +683,8 @@ arm_init(
+ #endif
+ 
+ 	cpu_timebase_init(TRUE);
++	beryl_bootstrap_log("BERYL:CH cpu_timebase_init returned\n");
++	beryl_bootstrap_fb_row2(11, 0xFFFF00FFU);
+ 
+ #if KPERF
+ 	/* kptimer_curcpu_up() must be called after cpu_timebase_init */
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index 756af52..b2b6dd9 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1807,6 +1807,57 @@ init_ptpages(tt_entry_t *tt, vm_map_address_t start, vm_map_address_t end, bool
+ #define ARM64_PHYSMAP_SLIDE_RANGE (1ULL << 30) // 1 GB
+ #define ARM64_PHYSMAP_SLIDE_MASK  (ARM64_PHYSMAP_SLIDE_RANGE - 1)
+ 
++extern volatile unsigned long beryl_bootstrap_console;
++extern volatile unsigned long beryl_bootstrap_fb;
++extern void beryl_bootstrap_log(const char *message);
++extern void beryl_bootstrap_fb_row2(unsigned int stage, unsigned int color);
++
++static void
++beryl_remap_final_sinks(vm_offset_t *out_console, vm_offset_t *out_fb)
++{
++	*out_console = 0;
++	*out_fb = 0;
++	if (!beryl_bootstrap_console || !beryl_bootstrap_fb) {
++		return;
++	}
++#if defined(__ARM_16K_PG__) && !XNU_MONITOR && !__ARM_KERNEL_PROTECT__
++	const vm_map_address_t va1 = LOW_GLOBAL_BASE_ADDRESS + ARM_TT_L2_SIZE;
++	const vm_map_address_t va2 = va1 + ARM_TT_L2_SIZE;
++	const unsigned long con_pa = beryl_bootstrap_console;
++	const unsigned long fb_pa = beryl_bootstrap_fb;
++	if (va2 + ARM_TT_L2_SIZE > gVirtBase) {
++		return;
++	}
++	if ((va1 & ARM_TT_L1_INDEX_MASK) != (LOW_GLOBAL_BASE_ADDRESS & ARM_TT_L1_INDEX_MASK) ||
++	    (va2 & ARM_TT_L1_INDEX_MASK) != (LOW_GLOBAL_BASE_ADDRESS & ARM_TT_L1_INDEX_MASK)) {
++		return;
++	}
++	tt_entry_t root = cpu_tte[L1_TABLE_T1_INDEX(va1, TCR_EL1_BOOT)];
++	if ((root & (ARM_TTE_VALID | ARM_TTE_TYPE_MASK)) != (ARM_TTE_VALID | ARM_TTE_TYPE_TABLE)) {
++		return;
++	}
++	pmap_paddr_t table_pa = root & ARM_TTE_TABLE_MASK;
++	if (table_pa < gPhysBase || table_pa >= avail_start) {
++		return;
++	}
++	tt_entry_t *table = (tt_entry_t *)phystokv(table_pa);
++	unsigned int i1 = (unsigned int)((va1 & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT);
++	unsigned int i2 = (unsigned int)((va2 & ARM_TT_L2_INDEX_MASK) >> ARM_TT_L2_SHIFT);
++	if (table[i1] != ARM_TTE_EMPTY || table[i2] != ARM_TTE_EMPTY) {
++		return;
++	}
++	const tt_entry_t flags = ARM_TTE_VALID | ARM_TTE_TYPE_BLOCK |
++	    ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) |
++	    ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) |
++	    ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX;
++	table[i1] = (con_pa & ARM_TTE_BLOCK_L2_MASK) | flags;
++	table[i2] = (fb_pa & ARM_TTE_BLOCK_L2_MASK) | flags;
++	__asm__ volatile("dsb ishst" ::: "memory");
++	*out_console = va1 + (con_pa & ARM_TT_L2_OFFMASK);
++	*out_fb = va2 + (fb_pa & ARM_TT_L2_OFFMASK);
++#endif
++}
++
+ void
+ arm_vm_init(uint64_t memory_size, boot_args * args)
+ {
+@@ -1819,6 +1870,11 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	uint64_t         mem_segments;
+ 	vm_offset_t      ptpage_vaddr;
+ 	vm_map_address_t dynamic_memory_begin;
++	vm_offset_t beryl_final_console = 0;
++	vm_offset_t beryl_final_fb = 0;
++
++	beryl_bootstrap_log("BERYL:V0 arm_vm_init entered\n");
++	beryl_bootstrap_fb_row2(0, 0xFFFF0000U);
+ 
+ 	/*
+ 	 * Get the virtual and physical kernel-managed memory base from boot_args.
+@@ -1912,6 +1968,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 		panic("Unsupported memory configuration %lx", mem_size);
+ 	}
+ 
++	beryl_bootstrap_log("BERYL:V1 mem layout ok\n");
++	beryl_bootstrap_fb_row2(1, 0xFFFF5500U);
+ 	boot_tte = (tt_entry_t *)&bootstrap_pagetables;
+ 	boot_ttep = kvtophys((vm_offset_t)boot_tte);
+ 
+@@ -1972,6 +2030,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	 *   the so called physical aperture should be statically mapped
+ 	 */
+ 	init_ptpages(cpu_tte, gVirtBase, dynamic_memory_begin, TRUE, ARM_TTE_TABLE_AP(ARM_TTE_TABLE_AP_USER_NA));
++	beryl_bootstrap_log("BERYL:V2 init_ptpages ok\n");
++	beryl_bootstrap_fb_row2(2, 0xFFFFAA00U);
+ 
+ #if defined(ARM_LARGE_MEMORY)
+ 	/*
+@@ -2122,6 +2182,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	vm_prelink_edata = segPRELINKDATAB + segSizePRELINKDATA;
+ 
+ 	arm_vm_prot_init(args);
++	beryl_bootstrap_log("BERYL:V3 arm_vm_prot_init ok\n");
++	beryl_bootstrap_fb_row2(3, 0xFFFFFF00U);
+ 
+ 	/*
+ 	 * Initialize the page tables for the low globals:
+@@ -2161,14 +2223,24 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 	kasan_init();
+ #endif /* KASAN */
+ 
++	beryl_remap_final_sinks(&beryl_final_console, &beryl_final_fb);
++	beryl_bootstrap_log("BERYL:V4 physmap enter\n");
++	beryl_bootstrap_fb_row2(4, 0xFFAAFF00U);
+ 	arm_vm_physmap_init(args);
+ 	set_mmu_ttb_alternate(cpu_ttep & TTBR_BADDR_MASK);
++	beryl_bootstrap_console = beryl_final_console;
++	beryl_bootstrap_fb = beryl_final_fb;
++	__asm__ volatile("dsb sy" ::: "memory");
++	beryl_bootstrap_log("BERYL:V5 TTBR1 live\n");
++	beryl_bootstrap_fb_row2(5, 0xFF00FF00U);
+ 
+ 	ml_enable_monitor();
+ 
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
+ 
+ 	flush_mmu_tlb();
++	beryl_bootstrap_log("BERYL:V6 TTBR0 dropped\n");
++	beryl_bootstrap_fb_row2(6, 0xFF00FFAAU);
+ 	kva_active = TRUE;
+ 	// global table pointers may need to be different due to physical aperture remapping
+ 	cpu_tte = (tt_entry_t*)(phystokv(cpu_ttep));
+@@ -2266,6 +2338,8 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ #endif
+ #endif
+ 	pmap_bootstrap(dynamic_memory_begin);
++	beryl_bootstrap_log("BERYL:V7 pmap_bootstrap ok\n");
++	beryl_bootstrap_fb_row2(7, 0xFF00FFFFU);
+ 
+ 	disable_preemption();
+ 
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index 07143d5..c2f4625 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -511,9 +511,14 @@ user_timebase_type(void)
+ #endif
+ }
+ 
++extern void beryl_bootstrap_log(const char *message);
++extern void beryl_bootstrap_fb_row2(unsigned int stage, unsigned int color);
++
+ void
+ machine_startup(__unused boot_args * args)
+ {
++	beryl_bootstrap_log("BERYL:S0 machine_startup\n");
++	beryl_bootstrap_fb_row2(12, 0xFFFF66CCU);
+ #if defined(HAS_IPI) && (DEVELOPMENT || DEBUG)
+ 	if (!PE_parse_boot_argn("fastipi", &gFastIPI, sizeof(gFastIPI))) {
+ 		gFastIPI = 1;
+diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
+index c977c98..57f67da 100644
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -526,6 +526,12 @@ kernel_bootstrap(void)
+ 
+ 	code_signing_config_t cs_config;
+ 
++	{
++		extern void beryl_bootstrap_log(const char *message);
++		extern void beryl_bootstrap_fb_row2(unsigned int stage, unsigned int color);
++		beryl_bootstrap_log("BERYL:S3 kernel_bootstrap\n");
++		beryl_bootstrap_fb_row2(13, 0xFFFFFFFFU);
++	}
+ 	printf("%s\n", version); /* log kernel version */
+ 
+ #if HAS_UPSI_FAILURE_INJECTION
+@@ -799,7 +805,19 @@ kernel_bootstrap_thread(void)
+ 
+ #ifdef  IOKIT
+ 	kernel_bootstrap_log("PE_init_iokit");
++	{
++		extern void beryl_bootstrap_log(const char *message);
++		extern void beryl_bootstrap_fb_row2(unsigned int stage, unsigned int color);
++		beryl_bootstrap_log("BERYL:S5 PE_init_iokit enter\n");
++		beryl_bootstrap_fb_row2(14, 0xFF00AA00U);
++	}
+ 	PE_init_iokit();
++	{
++		extern void beryl_bootstrap_log(const char *message);
++		extern void beryl_bootstrap_fb_row2(unsigned int stage, unsigned int color);
++		beryl_bootstrap_log("BERYL:S6 PE_init_iokit ok\n");
++		beryl_bootstrap_fb_row2(15, 0xFFFFFF88U);
++	}
+ #endif
+ 
+ 	assert(ml_get_interrupts_enabled() == FALSE);
+diff --git a/osfmk/kern/debug.c b/osfmk/kern/debug.c
+index 48f9405..cef0f9c 100644
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -1252,6 +1252,25 @@ panic_trap_to_debugger(const char *panic_format_str, va_list *panic_args, unsign
+     uint64_t panic_options_mask, void *panic_data_ptr, unsigned long panic_caller, const char *panic_initiator)
+ {
+ #pragma clang diagnostic pop
++#if defined(__arm64__)
++	{
++		extern volatile unsigned long beryl_bootstrap_console;
++		extern volatile unsigned long beryl_bootstrap_fb;
++		extern void beryl_bootstrap_value(const char *label, unsigned long value);
++		extern void beryl_bootstrap_fb_panic(const char *fmt, unsigned long esr, unsigned long far, unsigned long elr, unsigned long caller);
++		unsigned long _esr = 0, _far = 0, _elr = 0;
++		__asm__ volatile("mrs %0, esr_el1\n\tmrs %1, far_el1\n\tmrs %2, elr_el1" : "=r"(_esr), "=r"(_far), "=r"(_elr) :: "memory");
++		if (beryl_bootstrap_console) {
++			beryl_bootstrap_value("panic_caller", panic_caller);
++			beryl_bootstrap_value("panic_ESR", _esr);
++			beryl_bootstrap_value("panic_FAR", _far);
++			beryl_bootstrap_value("panic_ELR", _elr);
++		}
++		if (beryl_bootstrap_fb) {
++			beryl_bootstrap_fb_panic(panic_format_str, _esr, _far, _elr, panic_caller);
++		}
++	}
++#endif
+ 
+ #if defined(__x86_64__) && (DEVELOPMENT || DEBUG)
+ 	read_lbr();

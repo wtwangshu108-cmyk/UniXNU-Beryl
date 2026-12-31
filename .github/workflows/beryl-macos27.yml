@@ -15,12 +15,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: beryl-macos27-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
+  group: beryl-macos27-${{ github.ref }}-${{ inputs.runner || 'macos-26' }}
   cancel-in-progress: false
 
 jobs:
   build:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 180
     env:
       UNIXNU_OUT: ${{ github.workspace }}/UniXNU/out
